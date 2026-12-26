@@ -12,6 +12,7 @@
  *    the file has in their place stays in this loader.
  */
 #include "game/assets.h"
+#include "game/data.h"
 #include "data_image.h"
 
 #include <stdio.h>
@@ -42,11 +43,27 @@ typedef struct
 	uint32_t *places;    /* how far from the first each is, for a kind of several lengths */
 } made_records;
 
+/* While the tables are made, all they come from is in the pack; what is made up is the tests', later. */
+static bool attaching;
+
 /* the bytes of plain values at most in what a script makes up */
 #define MADE_UP_MOST 0x100u
 
 static made_records *made;
 static size_t made_count, made_most;
+
+/* While the tables are made, what was made from each place, and of the plain values also what was made from each piece of
+   the data they are in: lists by a number of the place, the newest first */
+#define MADE_LISTS 0x4000u
+
+typedef struct
+{
+	uint32_t place;
+	size_t made, next;    /* (next: one more than its place in made_from, 0 at the end) */
+} made_place;
+
+static made_place *made_from;
+static size_t made_from_count, made_from_most, made_lists[MADE_LISTS];
 
 static void *take_memory(size_t count, size_t size)
 {
@@ -95,9 +112,9 @@ uint32_t records_number_at(const uint8_t *place, uint32_t bytes)
 }
 
 /* plain values */
-const record_layout bytes_layout = { 1u, 1u, NULL, 0u, false, NULL };
-const record_layout halves_layout = { 2u, 2u, NULL, 0u, false, NULL };
-const record_layout words_layout = { 4u, 4u, NULL, 0u, false, NULL };
+const record_layout bytes_layout = { 1u, 1u, NULL, 0u, LIST_TO_NEXT_TABLE, NULL, 0u };
+const record_layout halves_layout = { 2u, 2u, NULL, 0u, LIST_TO_NEXT_TABLE, NULL, 0u };
+const record_layout words_layout = { 4u, 4u, NULL, 0u, LIST_TO_NEXT_TABLE, NULL, 0u };
 
 static bool is_plain(const record_layout *kind)
 {
@@ -107,6 +124,12 @@ static bool is_plain(const record_layout *kind)
 static bool in_program(const uint8_t *at)
 {
 	return (uintptr_t)at - (uintptr_t)data_image < data_image_size;
+}
+
+static void check_source(const uint8_t *source, size_t bytes)
+{
+	if (attaching && (!in_program(source) || bytes > data_image_size + DATA_IMAGE_MARGIN - (size_t)(source - data_image)))
+		game_data_refuse();
 }
 
 /* the bytes from a place of the data to the next table's; what the tests make up is one record each */
@@ -170,7 +193,9 @@ bool records_link_at(const uint8_t *place)
 /* the structure at 'record' from the file's at 'from'; 'base' is where the places it has count from */
 static void fill_record(const record_layout *kind, const uint8_t *from, uint8_t *record, const uint8_t *base)
 {
+	check_source(from, 0);
 	kind = variant_of(kind, from);
+	check_source(from, kind->bytes);
 	for (uint32_t m = 0; m < kind->member_count; m++)
 	{
 		const record_member *member = &kind->members[m];
@@ -217,8 +242,12 @@ static void fill_record(const record_layout *kind, const uint8_t *from, uint8_t 
 			break;
 		case MEMBER_ROWS:
 			number = read_number(from, 2u) + member->first;
+			/* (what is not such a list says more than there is room for: nothing uses it, and it is cut, its count too) */
 			if (number > member->bytes / member->kind->size)
+			{
 				number = member->bytes / member->kind->size;
+				write_number(record + kind->members[0].at, number - member->first, 2u);
+			}
 			for (uint32_t row = 0; row < number; row++)
 				fill_record(member->kind, at + row * member->kind->bytes, record + member->at + row * member->kind->size, at);
 			break;
@@ -230,7 +259,7 @@ static void fill_record(const record_layout *kind, const uint8_t *from, uint8_t 
 static uint32_t count_records(const uint8_t *source, const record_layout *kind)
 {
 	/* (a list with an end may go on into the next pieces of the data) */
-	const uint32_t room = kind->closed && in_program(source) ? data_image_size - (uint32_t)(source - data_image) : bytes_to_next_table(source);
+	const uint32_t room = kind->end != LIST_TO_NEXT_TABLE && in_program(source) ? data_image_size - (uint32_t)(source - data_image) : bytes_to_next_table(source);
 	uint32_t count = 0, at = 0, bytes;
 
 	if (!in_program(source))
@@ -244,11 +273,31 @@ static uint32_t count_records(const uint8_t *source, const record_layout *kind)
 	{
 		bytes = variant_of(kind, source + at)->bytes;
 		count++;
-		if (kind->closed && read_number(source + at, 2u) == 0xFFFFu)
+		if (count == kind->most || (kind->end == LIST_TO_FFFF && read_number(source + at, 2u) == 0xFFFFu)
+			|| (kind->end == LIST_TO_NO_LINK && !link_at(source + at)))
 			break;
 		at += bytes;
 	}
 	return count ? count : 1u;
+}
+
+static size_t *made_list(uint32_t place)
+{
+	return &made_lists[(place ^ place >> 14) % MADE_LISTS];
+}
+
+static void list_made(uint32_t place, size_t index)
+{
+	size_t *const list = made_list(place);
+
+	if (made_from_count == made_from_most)
+	{
+		made_from_most = made_from_most ? made_from_most * 2u : 256u;
+		if (!(made_from = (made_place *)realloc(made_from, made_from_most * sizeof *made_from)))
+			exit(3);
+	}
+	made_from[made_from_count] = (made_place){ place, index, *list };
+	*list = ++made_from_count;
 }
 
 static void keep(uint32_t place, const uint8_t *source, const record_layout *kind, uint8_t *records, uint32_t count, uint32_t *places)
@@ -258,6 +307,13 @@ static void keep(uint32_t place, const uint8_t *source, const record_layout *kin
 		made_most = made_most ? made_most * 2u : 256u;
 		if (!(made = (made_records *)realloc(made, made_most * sizeof *made)))
 			exit(3);
+	}
+	if (attaching && place != DATA_NO_PLACE)
+	{
+		list_made(place, made_count);
+		for (uint32_t at = place, bytes, start; is_plain(kind) && at < data_image_size && at - place < count * kind->bytes; at = start + bytes)
+			if ((start = data_image_piece(at, &bytes)) != place)
+				list_made(start, made_count);
 	}
 	made[made_count++] = (made_records){ place, source, kind, records, count, places };
 }
@@ -269,9 +325,17 @@ static const void *make_records(const uint8_t *source, const record_layout *kind
 	uint32_t at = 0;
 	uint8_t *records;
 
-	for (size_t i = 0; i < made_count; i++)
-		if (made[i].kind == kind && in_program(source) && made[i].place == (uint32_t)(source - data_image))
-			return made[i].made;
+	if (in_program(source))
+	{
+		const uint32_t place = (uint32_t)(source - data_image);
+		size_t first = made_count;
+
+		for (size_t i = *made_list(place); i; i = made_from[i - 1u].next)
+			if (made[made_from[i - 1u].made].kind == kind && made[made_from[i - 1u].made].place == place)
+				first = made_from[i - 1u].made;
+		if (first < made_count)
+			return made[first].made;
+	}
 	if (!count)
 		count = count_records(source, kind);
 	records = (uint8_t *)take_memory(count, kind->size);
@@ -288,27 +352,45 @@ static const void *make_records(const uint8_t *source, const record_layout *kind
 	return records;
 }
 
+/* The values that come after a piece in the file, kept after it here: the original goes past the end of some, as when
+   a wall turns the player's animation into a bounce's half way, whose steps are more. */
+#define VALUES_PAST 16u
+
 static const uint8_t *copy_values(uint32_t start, const record_layout *kind, uint32_t count)
 {
-	uint8_t *copy = (uint8_t *)take_memory(count, kind->size);
+	const uint32_t past = (data_image_size - start) / kind->bytes - count < VALUES_PAST ? 0u : VALUES_PAST;
+	uint8_t *copy = (uint8_t *)take_memory(count + past, kind->size);
 
-	copy_numbers(copy, data_image + start, count * kind->bytes, kind->bytes);
+	check_source(data_image + start, (size_t)count * kind->bytes);
+	copy_numbers(copy, data_image + start, (count + past) * kind->bytes, kind->bytes);
 	keep(start, data_image + start, kind, copy, count, NULL);
 	return copy;
+}
+
+static bool values_in(const made_records *records, uint32_t place, const record_layout *kind)
+{
+	return records->kind == kind && records->place <= place && place - records->place < records->count * kind->bytes
+		&& (place - records->place) % kind->bytes == 0u;
 }
 
 /* the plain values at a place: the piece they are in, on its own */
 static const uint8_t *values_of(uint32_t place, const record_layout *kind)
 {
 	uint32_t bytes, start;
+	size_t first = made_count;
 
-	for (size_t i = 0; i < made_count; i++)
-		if (made[i].kind == kind && made[i].place <= place && place - made[i].place < made[i].count * kind->bytes
-			&& (place - made[i].place) % kind->bytes == 0u)
+	/* (once the tables are made, for the tests: one of those) */
+	for (size_t i = 0; !attaching && i < made_count; i++)
+		if (values_in(&made[i], place, kind))
 			return made[i].made + (place - made[i].place);
 	if (place >= data_image_size)
 		return NULL;
 	start = data_image_piece(place, &bytes);
+	for (size_t i = *made_list(start); i; i = made_from[i - 1u].next)
+		if (values_in(&made[made_from[i - 1u].made], place, kind))
+			first = made_from[i - 1u].made;
+	if (first < made_count)
+		return made[first].made + (place - made[first].place);
 	if ((place - start) % kind->bytes != 0u)
 	{
 		bytes -= place - start;
@@ -325,6 +407,7 @@ const void *records_at(const uint8_t *source, const record_layout *kind)
 		return make_records(source, kind, 0, source);
 	if (in_program(source))
 		return values_of((uint32_t)(source - data_image), kind);
+	check_source(source, MADE_UP_MOST);
 	copy = (uint8_t *)take_memory(MADE_UP_MOST, 1u);
 	copy_numbers(copy, source, MADE_UP_MOST, kind->bytes);
 	keep(DATA_NO_PLACE, source, kind, copy, MADE_UP_MOST / kind->bytes, NULL);
@@ -441,6 +524,7 @@ static const void *make_table(const game_table *table, const uint8_t *data)
 			if (read_number(data + count * 2u, 2u) < first)
 				first = read_number(data + count * 2u, 2u);
 	}
+	check_source(data, (size_t)count * (table->what == TABLE_LINKS ? 4u : 2u));
 	pointers = (const void **)take_memory(count, sizeof *pointers);
 	if (table->base)
 		base = data_image + data_image_named(table->base);
@@ -471,6 +555,7 @@ void game_tables_attach(void)
 	if (attached)
 		return;
 	attached = 1;
+	attaching = true;
 	links = data_image_links(&held_link_count);
 	held_links = (data_link *)take_memory(held_link_count, sizeof *held_links);
 	memcpy(held_links, links, held_link_count * sizeof *held_links);
@@ -491,6 +576,11 @@ void game_tables_attach(void)
 		}
 		*game_tables[index].data = make_table(&game_tables[index], data_image + place);
 	}
+	attaching = false;
+	free(made_from);
+	made_from = NULL;
+	made_from_count = made_from_most = 0;
+	memset(made_lists, 0, sizeof made_lists);
 	free(held_links);
 	free(held_functions);
 	held_link_count = held_function_count = 0;

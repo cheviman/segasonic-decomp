@@ -44,6 +44,9 @@ typedef enum
 
 game_data_result game_data_load(const char *path);
 
+/* The end at a pack whose pieces are not what the game's tables say: a damaged one that reads whole */
+void game_data_refuse(void);
+
 /* The first 256 KB of the sound's data again up to the first bank of samples, where some of its links lead */
 void game_data_mirror(void);
 

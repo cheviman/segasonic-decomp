@@ -31,6 +31,7 @@ typedef struct
 } data_link;
 
 #define DATA_NO_PLACE 0xFFFFFFFFu
+#define DATA_IMAGE_MARGIN 64u    /* zeros after the last piece, for a short read of a record at its end */
 
 /* where a table is by its name (symbols.txt's), DATA_NO_PLACE when the pack has none */
 uint32_t data_image_named(const char *name);

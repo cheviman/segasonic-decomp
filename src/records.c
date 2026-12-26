@@ -44,11 +44,11 @@
 	{ offsetof(struct type, member), from, sizeof(((struct type *)0)->member), MEMBER_ROWS, kind, NULL, 0u, 1u }
 
 /* The kind of the records of a structure: 'bytes' in the file each, their members as name##_members says */
-#define LAYOUT_OF(name, type, bytes, closed) \
+#define LAYOUT_OF(name, type, bytes, end) \
 	const record_layout name##_layout = \
-		{ bytes, sizeof(struct type), name##_members, sizeof name##_members / sizeof name##_members[0], closed, NULL }
-#define LAYOUT(name, bytes) LAYOUT_OF(name, name, bytes, false)
-#define LIST_LAYOUT(name, bytes) LAYOUT_OF(name, name, bytes, true)
+		{ bytes, sizeof(struct type), name##_members, sizeof name##_members / sizeof name##_members[0], end, NULL, 0u }
+#define LAYOUT(name, bytes) LAYOUT_OF(name, name, bytes, LIST_TO_NEXT_TABLE)
+#define LIST_LAYOUT(name, bytes) LAYOUT_OF(name, name, bytes, LIST_TO_FFFF)
 
 /* ---- the records of halves and bytes ---- */
 static const record_member sprite_part_members[] =
@@ -152,7 +152,7 @@ static const record_member animation_step_members[] =
 	SAME(animation_step, 0u, frame, 2u),
 	SAME(animation_step, 2u, dx, 2u),
 };
-static LAYOUT_OF(animation_step, animation_step, 4u, false);
+static LAYOUT_OF(animation_step, animation_step, 4u, LIST_TO_NEXT_TABLE);
 
 static const record_member moving_animation_members[] =
 {
@@ -219,18 +219,18 @@ LIST_LAYOUT(ring_row, 12u);
 	VALUE(stage_object_record, 20u, depth_offset)
 
 static const record_member still_object_members[] = { STAGE_OBJECT(&halves_layout) };
-static LAYOUT_OF(still_object, stage_object_record, 22u, false);
+static LAYOUT_OF(still_object, stage_object_record, 22u, LIST_TO_NEXT_TABLE);
 
 /* a crumbling floor's animation shakes it */
 static const record_member shaking_object_members[] = { STAGE_OBJECT(&moving_animation_layout) };
-static LAYOUT_OF(shaking_object, stage_object_record, 22u, false);
+static LAYOUT_OF(shaking_object, stage_object_record, 22u, LIST_TO_NEXT_TABLE);
 
 /* which of the two a stage object is, by its handler */
 static const record_layout *stage_object_variant(const uint8_t *record)
 {
 	return records_function_at(record + 6) == crumbling_floor_update ? &shaking_object_layout : &still_object_layout;
 }
-const record_layout stage_object_record_layout = { 22u, sizeof(struct stage_object_record), NULL, 0u, false, stage_object_variant };
+const record_layout stage_object_record_layout = { 22u, sizeof(struct stage_object_record), NULL, 0u, LIST_TO_NEXT_TABLE, stage_object_variant, 0u };
 
 static const record_member bridge_plank_record_members[] =
 {
@@ -274,28 +274,28 @@ static const record_member group_row_members[] =
 	SPAWN_ROW,
 	PLACE(group_spawn_record, 22u, row.member, "stage_object_records", &stage_object_record_layout),
 };
-static LAYOUT_OF(group_row, group_spawn_record, 24u, false);
+static LAYOUT_OF(group_row, group_spawn_record, 24u, LIST_TO_NEXT_TABLE);
 
 static const record_member bridge_row_members[] =
 {
 	SPAWN_ROW,
 	NUMBER(group_spawn_record, 22u, row.plank, 24u),
 };
-static LAYOUT_OF(bridge_row, group_spawn_record, 24u, false);
+static LAYOUT_OF(bridge_row, group_spawn_record, 24u, LIST_TO_NEXT_TABLE);
 
 static const record_member path_leader_members[] =
 {
 	SPAWN_LEADER,
 	PLACE(group_spawn_record, 12u, leader.path, "group_leader_data", &halves_layout),
 };
-static LAYOUT_OF(path_leader, group_spawn_record, 14u, false);
+static LAYOUT_OF(path_leader, group_spawn_record, 14u, LIST_TO_NEXT_TABLE);
 
 static const record_member trigger_leader_members[] =
 {
 	SPAWN_LEADER,
 	PLACE(group_spawn_record, 12u, leader.triggers, "group_slot_triggers", &halves_layout),
 };
-static LAYOUT_OF(trigger_leader, group_spawn_record, 14u, false);
+static LAYOUT_OF(trigger_leader, group_spawn_record, 14u, LIST_TO_NEXT_TABLE);
 
 static const record_member ice_leader_members[] =
 {
@@ -307,7 +307,7 @@ static const record_member ice_leader_members[] =
 	VALUE(group_spawn_record, 10u, ice_leader.y),
 	VALUE(group_spawn_record, 12u, ice_leader.z),
 };
-static LAYOUT_OF(ice_leader, group_spawn_record, 14u, false);
+static LAYOUT_OF(ice_leader, group_spawn_record, 14u, LIST_TO_NEXT_TABLE);
 
 /* (the kind is a record's third byte) */
 static const record_layout *group_spawn_variant(const uint8_t *record)
@@ -326,7 +326,7 @@ static const record_layout *group_spawn_variant(const uint8_t *record)
 		return &path_leader_layout;
 	}
 }
-const record_layout group_spawn_record_layout = { 24u, sizeof(struct group_spawn_record), NULL, 0u, true, group_spawn_variant };
+const record_layout group_spawn_record_layout = { 24u, sizeof(struct group_spawn_record), NULL, 0u, LIST_TO_FFFF, group_spawn_variant, 0u };
 
 /* What a bridge's spawn record has, by its kind. */
 static const record_layout *bridge_spawn_variant(const uint8_t *record)
@@ -341,7 +341,7 @@ static const record_layout *bridge_spawn_variant(const uint8_t *record)
 		return &path_leader_layout;
 	}
 }
-const record_layout bridge_spawn_record_layout = { 24u, sizeof(struct group_spawn_record), NULL, 0u, true, bridge_spawn_variant };
+const record_layout bridge_spawn_record_layout = { 24u, sizeof(struct group_spawn_record), NULL, 0u, LIST_TO_FFFF, bridge_spawn_variant, 0u };
 
 /* ---- signs, scenery and walls ---- */
 
@@ -427,19 +427,19 @@ static const record_member speech_command_members[] =
 {
 	SAME(eggman_speech_step, 0u, delay, 4u),
 };
-static LAYOUT_OF(speech_command, eggman_speech_step, 4u, false);
+static LAYOUT_OF(speech_command, eggman_speech_step, 4u, LIST_TO_NEXT_TABLE);
 
 static const record_member speech_sound_members[] =
 {
 	SAME(eggman_speech_step, 0u, delay, 6u),
 };
-static LAYOUT_OF(speech_sound, eggman_speech_step, 6u, false);
+static LAYOUT_OF(speech_sound, eggman_speech_step, 6u, LIST_TO_NEXT_TABLE);
 
 static const record_member speech_message_members[] =
 {
 	SAME(eggman_speech_step, 0u, delay, 12u),
 };
-static LAYOUT_OF(speech_message, eggman_speech_step, 12u, false);
+static LAYOUT_OF(speech_message, eggman_speech_step, 12u, LIST_TO_NEXT_TABLE);
 
 /* (its command says how many arguments a step has) */
 static const record_layout *eggman_speech_variant(const uint8_t *record)
@@ -448,7 +448,7 @@ static const record_layout *eggman_speech_variant(const uint8_t *record)
 
 	return command == SPEECH_SOUND ? &speech_sound_layout : command == SPEECH_MESSAGE ? &speech_message_layout : &speech_command_layout;
 }
-const record_layout eggman_speech_step_layout = { 12u, sizeof(struct eggman_speech_step), NULL, 0u, false, eggman_speech_variant };
+const record_layout eggman_speech_step_layout = { 12u, sizeof(struct eggman_speech_step), NULL, 0u, LIST_TO_NEXT_TABLE, eggman_speech_variant, 0u };
 
 static const record_member stage_03_floor_block_shape_members[] =
 {
@@ -477,7 +477,7 @@ static const record_member ram_target_piece_members[] =
 	SAME(rock_debris_piece, 0u, sprite_flags, 10u),
 	PLACE(rock_debris_piece, 10u, animation, "ram_target_debris_animations", &halves_layout),
 };
-LAYOUT_OF(ram_target_piece, rock_debris_piece, 12u, false);
+LAYOUT_OF(ram_target_piece, rock_debris_piece, 12u, LIST_TO_NEXT_TABLE);
 
 static const record_member spiked_roller_layout_members[] =
 {
@@ -758,7 +758,7 @@ static const record_member part_list_step_members[] =
 {
 	OWN_PLACE(part_list_step, 0u, list, &sprite_part_list_layout),
 };
-static LAYOUT_OF(part_list_step, part_list_step, 2u, false);
+static LAYOUT_OF(part_list_step, part_list_step, 2u, LIST_TO_NEXT_TABLE);
 
 static const record_member part_list_animation_members[] =
 {
@@ -806,7 +806,7 @@ LAYOUT(floor_slope, 8u);
 		VALUE(floor_block_type, 0u, floor_type), \
 		NUMBER_FROM(floor_block_type, 2u, floor_attribute, first, unit), \
 	}; \
-	static LAYOUT_OF(name, floor_block_type, 4u, false)
+	static LAYOUT_OF(name, floor_block_type, 4u, LIST_TO_NEXT_TABLE)
 
 FLOOR_TYPE_LAYOUT(plain_floor_type, 0u, 1u);
 FLOOR_TYPE_LAYOUT(climb_wall_type, 160u, 16u);
@@ -835,7 +835,7 @@ static const record_layout *floor_type_variant(const uint8_t *record)
 	}
 }
 
-const record_layout floor_block_type_layout = { 4u, sizeof(struct floor_block_type), NULL, 0u, false, floor_type_variant };
+const record_layout floor_block_type_layout = { 4u, sizeof(struct floor_block_type), NULL, 0u, LIST_TO_NEXT_TABLE, floor_type_variant, 0u };
 
 static const record_member climb_wall_members[] =
 {
@@ -874,7 +874,7 @@ static const record_member palette_list_plain_members[] =
 	LENGTH(palette_list_entry, 0u, count, 8u),
 	SAME(palette_list_entry, 4u, palette_offset, 4u),
 };
-static LAYOUT_OF(palette_list_plain, palette_list_entry, 8u, false);
+static LAYOUT_OF(palette_list_plain, palette_list_entry, 8u, LIST_TO_NEXT_TABLE);
 
 static const record_member palette_list_repeat_members[] =
 {
@@ -883,7 +883,7 @@ static const record_member palette_list_repeat_members[] =
 	SAME(palette_list_entry, 4u, palette_offset, 4u),
 	LINK(palette_list_entry, 8u, palettes, &halves_layout),
 };
-static LAYOUT_OF(palette_list_repeat, palette_list_entry, 12u, false);
+static LAYOUT_OF(palette_list_repeat, palette_list_entry, 12u, LIST_TO_NEXT_TABLE);
 
 /* What a palette list's entry has, by how it is copied. */
 static const record_layout *palette_list_variant(const uint8_t *record)
@@ -893,7 +893,7 @@ static const record_layout *palette_list_variant(const uint8_t *record)
 	return copy_mode == PALETTE_REPEAT ? &palette_list_repeat_layout : &palette_list_plain_layout;
 }
 
-static const record_layout palette_list_entry_layout = { 8u, sizeof(struct palette_list_entry), NULL, 0u, false, palette_list_variant };
+static const record_layout palette_list_entry_layout = { 8u, sizeof(struct palette_list_entry), NULL, 0u, LIST_TO_NEXT_TABLE, palette_list_variant, 0u };
 
 static const record_member palette_load_list_members[] =
 {
@@ -915,27 +915,27 @@ static const record_member layer_script_list_entry_members[] =
 {
 	LINK(layer_script_list_entry, 0u, script, &bytes_layout),
 };
-static LAYOUT_OF(layer_script_list_entry, layer_script_list_entry, 4u, false);
+static LAYOUT_OF(layer_script_list_entry, layer_script_list_entry, 4u, LIST_TO_NO_LINK);
 
 static const record_member linked_tile_set_members[] =
 {
 	LINK(stage_tile_set, 0u, scripts, &layer_script_list_entry_layout),
 };
-static LAYOUT_OF(linked_tile_set, stage_tile_set, 4u, false);
+static LAYOUT_OF(linked_tile_set, stage_tile_set, 4u, LIST_TO_NEXT_TABLE);
 
 static const record_member placed_tile_set_members[] =
 {
 	PLACE(stage_tile_set, 0u, scripts, "blank_tile_set_lists", &layer_script_list_entry_layout),
 };
-static LAYOUT_OF(placed_tile_set, stage_tile_set, 2u, false);
+static LAYOUT_OF(placed_tile_set, stage_tile_set, 2u, LIST_TO_NEXT_TABLE);
 
-/* some stages' have links, and the others' how far each is into the blank ones */
+/* some stages' have links, and the others' how far each is into the blank ones; a stage's map asks for one with a byte */
 static const record_layout *stage_tile_set_variant(const uint8_t *record)
 {
 	return records_link_at(record) ? &linked_tile_set_layout : &placed_tile_set_layout;
 }
 
-const record_layout stage_tile_set_layout = { 4u, sizeof(struct stage_tile_set), NULL, 0u, false, stage_tile_set_variant };
+const record_layout stage_tile_set_layout = { 4u, sizeof(struct stage_tile_set), NULL, 0u, LIST_TO_NEXT_TABLE, stage_tile_set_variant, 0x100u };
 
 static const record_member scroll_skip_values_members[] =
 {
@@ -959,7 +959,7 @@ static const record_member layer_blend_record_members[] =
 	NUMBER_FROM(layer_blend_record, 2u, layer, 0x71C0u, 2u),
 	VALUE(layer_blend_record, 4u, blend_factor),
 };
-static LAYOUT_OF(layer_blend_record, layer_blend_record, 6u, false);
+static LAYOUT_OF(layer_blend_record, layer_blend_record, 6u, LIST_TO_NEXT_TABLE);
 
 static const record_member layer_blend_list_members[] =
 {
@@ -972,7 +972,7 @@ static const record_member object_start_members[] =
 {
 	FUNCTION(object_start, 0u, handler),
 };
-static LAYOUT_OF(object_start, object_start, 4u, false);
+static LAYOUT_OF(object_start, object_start, 4u, LIST_TO_NEXT_TABLE);
 
 static const record_member object_start_list_members[] =
 {

@@ -122,11 +122,21 @@ static void make_instruments(const uint8_t *table, const uint8_t *kit_table, con
 	vibrato_presets = presets;
 }
 
+/* the step at a place of the playlists */
+static struct playlist_step *step_of(const uint8_t *place, const uint8_t *playlists, uint32_t bytes, const uint8_t *step_at)
+{
+	if (place < playlists || (uint32_t)(place - playlists) >= bytes)
+		game_data_refuse();
+	return &steps[step_at[place - playlists]];
+}
+
 /* The playlists, a step a song or a command, and the step each jump leads to: step_at has the step a byte of them is. */
 static void make_playlists(const uint8_t *playlists, uint32_t bytes, uint8_t *step_at)
 {
 	uint32_t count = 0;
 
+	if (bytes > PLAYLISTS_MOST)
+		game_data_refuse();
 	for (uint32_t at = 0; at < bytes; at++, count++)
 	{
 		const uint8_t song = playlists[at];
@@ -145,7 +155,7 @@ static void make_playlists(const uint8_t *playlists, uint32_t bytes, uint8_t *st
 
 		if (!jumps)
 			continue;
-		step->jump = &steps[step_at[&game_sound[number_at(&playlists[at + 1u])] - playlists]];
+		step->jump = step_of(&game_sound[number_at(&playlists[at + 1u])], playlists, bytes, step_at);
 		at += 2;
 	}
 }
@@ -168,6 +178,8 @@ static void make_sounds(const uint8_t *groups, const uint8_t *song_table, const 
 		{
 			const uint8_t *const record = record_of(list + 1, number);
 
+			if (sound_made == sounds + SOUNDS_MOST)
+				game_data_refuse();
 			/* (an effect, music written there, a song's record, or a playlist) */
 			sound_made->flags = record[0];
 			if ((record[0] & 0xC0u) != 0u)
@@ -175,7 +187,7 @@ static void make_sounds(const uint8_t *groups, const uint8_t *song_table, const 
 			else if ((record[0] & 0x20u) != 0u)
 				sound_made->events = events_of_song(record);
 			else
-				sound_made->playlist = &steps[step_at[record + 1 - playlists]];
+				sound_made->playlist = step_of(record + 1, playlists, playlist_bytes, step_at);
 		}
 	}
 	sound_groups = lists;
@@ -190,6 +202,8 @@ static const uint16_t *make_pitches(const uint8_t *table, uint16_t *pitches, uin
 
 	for (uint32_t i = 0; i < count; i++)
 		pitches[i] = number_at(numbers + 2u * i);
+	if (record_of(table, 0) < numbers || (uint32_t)(record_of(table, 0) - numbers) / 2u >= count)
+		game_data_refuse();
 	return &pitches[(record_of(table, 0) - numbers) / 2];
 }
 

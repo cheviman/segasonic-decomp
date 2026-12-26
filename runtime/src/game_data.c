@@ -26,6 +26,7 @@
 #define REGIONS        5u
 #define PROGRAM_MOST   0x4000000u    /* (more is a damaged pack) */
 #define NAMES_MOST     0x10000u
+#define ENTRIES_MOST   0x10000u
 #define SOUND_REGION   3u
 #define SOUND_PIECES_MOST 0x1000u
 
@@ -50,6 +51,7 @@ typedef struct
 static name_list tables, functions, sounds;    /* (sounds: the pieces of the sound's data) */
 static uint32_t *pieces;    /* where each piece starts, in order */
 static uint32_t piece_count;
+static uint32_t *table_places;    /* where each table starts, in order, once data_image_room wants them */
 static data_link *links;
 static uint32_t link_count;
 
@@ -61,6 +63,12 @@ static uint32_t little16(const uint8_t *bytes)
 static uint32_t little32(const uint8_t *bytes)
 {
 	return little16(bytes) | little16(bytes + 2) << 16;
+}
+
+void game_data_refuse(void)
+{
+	fprintf(stderr, "The assets pack is damaged\n");
+	exit(3);
 }
 
 void game_data_mirror(void)
@@ -137,7 +145,8 @@ void data_image_release(void)
 	links = NULL;
 	link_count = 0;
 	free(pieces);
-	pieces = NULL;
+	free(table_places);
+	pieces = table_places = NULL;
 	piece_count = 0;
 	free(data_image);
 	data_image = regions[0] = NULL;
@@ -212,28 +221,52 @@ uint32_t data_image_named(const char *name)
 	return DATA_NO_PLACE;
 }
 
+static int by_number(const void *a, const void *b)
+{
+	const uint32_t first = *(const uint32_t *)a, second = *(const uint32_t *)b;
+
+	return first < second ? -1 : first > second;
+}
+
 uint32_t data_image_room(uint32_t place)
 {
-	uint32_t next = data_image_size;
+	uint32_t low = 0, high = tables.count;
 
-	for (uint32_t row = 0; row < tables.count; row++)
-		if (tables.rows[row].place > place && tables.rows[row].place < next)
-			next = tables.rows[row].place;
-	return next - place;
+	if (!table_places)
+	{
+		if (!(table_places = (uint32_t *)calloc(tables.count + 1u, sizeof *table_places)))
+			game_data_refuse();
+		for (uint32_t row = 0; row < tables.count; row++)
+			table_places[row] = tables.rows[row].place;
+		qsort(table_places, tables.count, sizeof *table_places, by_number);
+	}
+	while (low < high)
+	{
+		const uint32_t middle = (low + high) / 2u;
+
+		if (table_places[middle] <= place)
+			low = middle + 1u;
+		else
+			high = middle;
+	}
+	return (low < tables.count && table_places[low] < data_image_size ? table_places[low] : data_image_size) - place;
 }
 
 uint32_t data_image_piece(uint32_t place, uint32_t *bytes)
 {
-	uint32_t start = 0, end = data_image_size;
+	uint32_t low = 0, high = piece_count, start;
 
-	for (uint32_t piece = 0; piece < piece_count; piece++)
+	while (low < high)
 	{
-		if (pieces[piece] <= place && pieces[piece] > start)
-			start = pieces[piece];
-		if (pieces[piece] > place && pieces[piece] < end)
-			end = pieces[piece];
+		const uint32_t middle = (low + high) / 2u;
+
+		if (pieces[middle] <= place)
+			low = middle + 1u;
+		else
+			high = middle;
 	}
-	*bytes = end - start;
+	start = low ? pieces[low - 1u] : 0u;
+	*bytes = (low < piece_count ? pieces[low] : data_image_size) - start;
 	return start;
 }
 
@@ -262,11 +295,12 @@ game_data_result game_data_load(const char *path)
 	for (region = 1; region < REGIONS; region++)
 		memset(regions[region], 0, region_sizes[region]);
 	read = fread(head, 1, sizeof(head), input) == sizeof(head) && memcmp(head, "SSAP", 4) == 0
-		&& little16(head + 4) == PACK_VERSION && little32(head + 8) >= 4u && little32(head + 8) <= PROGRAM_MOST;
+		&& little16(head + 4) == PACK_VERSION && little32(head + 8) >= 4u && little32(head + 8) <= PROGRAM_MOST
+		&& little32(head + 12) <= ENTRIES_MOST;
 	if (read)
 	{
 		data_image_size = region_sizes[0] = little32(head + 8);
-		data_image = regions[0] = (uint8_t *)calloc(data_image_size, 1);
+		data_image = regions[0] = (uint8_t *)calloc(data_image_size + DATA_IMAGE_MARGIN, 1);
 		pieces = (uint32_t *)calloc(little32(head + 12) + 1u, sizeof *pieces);
 		read = data_image && pieces && read_entries(input, little32(head + 12)) && read_names(input, &tables, little32(head + 16))
 			&& read_links(input, little32(head + 20)) && read_names(input, &functions, little32(head + 24));

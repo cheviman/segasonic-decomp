@@ -55,15 +55,23 @@ typedef struct
 	                               one says how many */
 } record_member;
 
+typedef enum
+{
+	LIST_TO_NEXT_TABLE,
+	LIST_TO_FFFF,       /* at the one whose first number is 0xFFFF */
+	LIST_TO_NO_LINK     /* at the one that starts with no link */
+} list_end;
+
 struct record_layout
 {
 	uint32_t bytes;                                  /* a record's in the file */
 	size_t size;                                     /* the structure's */
 	const record_member *members;
 	uint32_t member_count;
-	bool closed;                                     /* a list of them ends at the one whose first number is 0xFFFF */
+	list_end end;                                    /* where a list of them ends */
 	/* for records that are not all alike: the kind (of the same structure) of the one there */
 	const record_layout *(*variant)(const uint8_t *record);
+	uint32_t most;                                   /* and no more than these, 0 for any number */
 };
 
 /* How a table of the data becomes the C's */
