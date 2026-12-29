@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 FUNC = re.compile(r"(?ms)^((?:static )?(?:inline )?[a-z][\w ]*?[ *]+)(\w+)\(([^\n;()]*)\)\n\{\n(.*?)^\}")
-FROZEN_FILES = ("arcade/coins.c", "arcade/board_memory_tests.c")
+FROZEN_FILES = ("arcade/coins.c", "arcade/board_memory_tests.c")    # (the tests are in build/decompiled, not in src/)
 ROOT = Path(__file__).resolve().parent.parent
 
 

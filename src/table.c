@@ -15,12 +15,9 @@
 static struct game state;
 struct game *game = &state;
 
-int16_t stale_depth;
 struct player *current_player;
-const struct object *reflection_owner;
 struct object *current_object;
 struct object *first_object;
-struct object *object_cursor;
 struct object *last_object;
 
 /* spawn_objects_by_handler as a handler, dropping what it returns. */
@@ -183,7 +180,7 @@ const game_function game_functions[] =
 	{ "crumbling_floor_update", crumbling_floor_update },
 	{ "lava_rock_update", lava_rock_update },
 	{ "rope_bridge_plank_update", rope_bridge_plank_update },
-	{ "stage_00_platform_start", stage_00_platform_start },
+	{ "stage_00_platform_start", stage_05_platform_start },
 };
 
 const size_t game_function_count = sizeof game_functions / sizeof game_functions[0];
@@ -510,7 +507,7 @@ const struct fireball_emitter_list *const *fireball_emitter_lists;
 const struct frame_animation *boulder_animation;
 const struct door_fragment *door_fragments;
 const struct door_roller_spawn *door_roller_layout;
-const struct back_zone_record *object_steps;
+const struct back_zone_record *chaser_back_zones;
 const uint16_t *floor_sign_sprites;
 const struct screen_sign_kind *screen_sign_kinds;
 const struct sign_kind *object_kinds;
@@ -718,27 +715,27 @@ const struct group_spawn_record *const *bridge_spawns;
 const struct bridge_plank_record *bridge_plank_records;
 const struct rope_bridge_rope_offset *rope_bridge_rope_offsets;
 const struct rope_bridge_rope_offset *wide_rope_bridge_rope_offsets;
-const uint16_t *stage_00_rock_count;
-const struct rock_debris_piece *stage_00_rock_pieces;
-const struct frame_animation *stage_00_platform_break_animation;
-const struct frame_animation *stage_00_geyser_animation;
-const uint16_t *stage_00_geyser_column_sprites;
-const struct geyser_rise_step *stage_00_geyser_speeds;
+const uint16_t *stage_05_rock_count;
+const struct rock_debris_piece *stage_05_rock_pieces;
+const struct frame_animation *stage_05_platform_break_animation;
+const struct frame_animation *stage_05_geyser_animation;
+const uint16_t *stage_05_geyser_column_sprites;
+const struct geyser_rise_step *stage_05_geyser_speeds;
 const uint16_t *falling_rock_count;
 const struct falling_rock *falling_rocks;
 const struct message_box_kind *message_box_kinds;
 const struct messages_mode_entry *messages_mode_list;
 const struct stage_06_lightning_strike *stage_06_lightning_strikes;
-const struct event_1a_scroll_step *event_1a_scroll_script;
-const uint16_t *event_1a_first_scroll_mode;
-const uint16_t *event_1a_first_scroll_speed;
+const struct stage_08_scroll_step *stage_08_scroll_script;
+const uint16_t *stage_08_script_first_scroll_mode;
+const uint16_t *stage_08_script_first_scroll_speed;
 const uint16_t *escape_countdown_digits;
 const struct wipe_window *map_wipe_in_windows;
 const struct wipe_window *map_wipe_out_windows;
 const struct wipe_window *map_wipe_next_windows;
 const struct map_icon_position *map_stage_positions;
 const struct map_marker_layout *map_marker_layouts;
-const uint8_t *stage_map_markers;
+const int8_t *stage_map_markers;
 const struct map_trail *const *stage_map_trails;
 const int8_t *map_eggman_gesture_frames;
 const uint16_t *stage_map_icons;
@@ -769,7 +766,6 @@ const struct sprite_buffer_swap *sprite_buffer_swaps;
 const struct line_direction_step *line_direction_steps;
 const uint16_t *eeprom_defaults;
 const uint8_t *default_settings;
-const uint16_t *const *ram_test_patterns;
 const uint16_t *rom_checksums;
 const uint16_t *rom_checksum_ic8;
 const uint8_t *const *common_start_prompt_texts;
@@ -1054,10 +1050,8 @@ const uint8_t *backup_clear_done_text;
 const uint8_t *backup_clear_completed_text;
 const uint8_t *memory_test_text;
 const uint8_t *memory_test_done_text;
-const uint8_t *memory_test_error_text;
 const uint8_t *memory_test_dashes_text;
 const uint8_t *const *memory_test_good_texts;
-const uint8_t *const *memory_test_bad_texts;
 const uint8_t *eeprom_caution_text;
 const uint8_t *const *small_large_texts;
 const struct attract_demo *attract_demo_1_recording;
@@ -1397,7 +1391,7 @@ const game_table game_tables[] =
 	{ "boulder_animation", HALVES(boulder_animation) },
 	{ "door_fragments", TYPED_TABLE(door_fragments), TABLE_RECORDS, &door_fragment_layout },
 	{ "door_roller_layout", TYPED_TABLE(door_roller_layout), TABLE_RECORDS, &door_roller_spawn_layout },
-	{ "object_steps", TYPED_TABLE(object_steps), TABLE_RECORDS, &back_zone_record_layout },
+	{ "object_steps", TYPED_TABLE(chaser_back_zones), TABLE_RECORDS, &back_zone_record_layout },
 	{ "floor_sign_sprites", HALVES(floor_sign_sprites) },
 	{ "screen_sign_kinds", TYPED_TABLE(screen_sign_kinds), TABLE_RECORDS, &screen_sign_kind_layout },
 	{ "object_kinds", TYPED_TABLE(object_kinds), TABLE_RECORDS, &sign_kind_layout },
@@ -1558,20 +1552,20 @@ const game_table game_tables[] =
 	{ "stage_object_records_2", TYPED_TABLE(bridge_plank_records), TABLE_RECORDS, &bridge_plank_record_layout },
 	{ "rope_bridge_rope_offsets", HALVES(rope_bridge_rope_offsets) },
 	{ "wide_rope_bridge_rope_offsets", HALVES(wide_rope_bridge_rope_offsets) },
-	{ "stage_00_rock_count", HALVES(stage_00_rock_count) },
-	{ "stage_00_rock_pieces", TYPED_TABLE(stage_00_rock_pieces), TABLE_RECORDS, &rock_debris_piece_layout },
-	{ "stage_00_platform_break_animation", HALVES(stage_00_platform_break_animation) },
-	{ "stage_00_geyser_animation", HALVES(stage_00_geyser_animation) },
-	{ "stage_00_geyser_column_sprites", HALVES(stage_00_geyser_column_sprites) },
-	{ "stage_00_geyser_speeds", HALVES(stage_00_geyser_speeds) },
+	{ "stage_00_rock_count", HALVES(stage_05_rock_count) },
+	{ "stage_00_rock_pieces", TYPED_TABLE(stage_05_rock_pieces), TABLE_RECORDS, &rock_debris_piece_layout },
+	{ "stage_00_platform_break_animation", HALVES(stage_05_platform_break_animation) },
+	{ "stage_00_geyser_animation", HALVES(stage_05_geyser_animation) },
+	{ "stage_00_geyser_column_sprites", HALVES(stage_05_geyser_column_sprites) },
+	{ "stage_00_geyser_speeds", HALVES(stage_05_geyser_speeds) },
 	{ "falling_rock_count", HALVES(falling_rock_count) },
 	{ "falling_rocks", TYPED_TABLE(falling_rocks), TABLE_RECORDS, &falling_rock_layout },
 	{ "message_box_kinds", HALVES(message_box_kinds) },
 	{ "event_0f_messages", HALVES(messages_mode_list) },
 	{ "stage_06_lightning_strikes", TYPED_TABLE(stage_06_lightning_strikes), TABLE_RECORDS, &stage_06_lightning_strike_layout },
-	{ "event_1a_scroll_script", HALVES(event_1a_scroll_script) },
-	{ "event_1a_first_scroll_mode", HALVES(event_1a_first_scroll_mode) },
-	{ "event_1a_first_scroll_speed", HALVES(event_1a_first_scroll_speed) },
+	{ "event_1a_scroll_script", HALVES(stage_08_scroll_script) },
+	{ "event_1a_first_scroll_mode", HALVES(stage_08_script_first_scroll_mode) },
+	{ "event_1a_first_scroll_speed", HALVES(stage_08_script_first_scroll_speed) },
 	{ "escape_countdown_digits", HALVES(escape_countdown_digits) },
 	{ "map_wipe_in_windows", HALVES(map_wipe_in_windows) },
 	{ "map_wipe_out_windows", HALVES(map_wipe_out_windows) },
@@ -1609,7 +1603,6 @@ const game_table game_tables[] =
 	{ "line_direction_steps", HALVES(line_direction_steps) },
 	{ "eeprom_defaults", HALVES(eeprom_defaults) },
 	{ "default_settings", BYTES(default_settings) },
-	{ "ram_test_patterns", TYPED_TABLE(ram_test_patterns), TABLE_LINKS, &halves_layout, 6u },
 	{ "rom_checksums", HALVES(rom_checksums) },
 	{ "rom_checksum_ic8", HALVES(rom_checksum_ic8) },
 	{ "common_start_prompt_texts", TYPED_TABLE(common_start_prompt_texts), TABLE_LISTS, &bytes_layout, 4u },
@@ -1894,10 +1887,8 @@ const game_table game_tables[] =
 	{ "backup_clear_completed_text", BYTES(backup_clear_completed_text) },
 	{ "memory_test_text", BYTES(memory_test_text) },
 	{ "memory_test_done_text", BYTES(memory_test_done_text) },
-	{ "memory_test_error_text", BYTES(memory_test_error_text) },
 	{ "memory_test_dashes_text", BYTES(memory_test_dashes_text) },
 	{ "memory_test_good_offsets", TYPED_TABLE(memory_test_good_texts), TABLE_LISTS, &bytes_layout, 19u, "memory_test_result_texts" },
-	{ "memory_test_bad_offsets", TYPED_TABLE(memory_test_bad_texts), TABLE_LISTS, &bytes_layout, 19u, "memory_test_result_texts" },
 	{ "eeprom_caution_text", BYTES(eeprom_caution_text) },
 	{ "small_large_texts", TYPED_TABLE(small_large_texts), TABLE_LINKS, &bytes_layout, 2u },
 	{ "attract_demo_1_inputs", TYPED_TABLE(attract_demo_1_recording), TABLE_RECORDS, &attract_demo_layout, 1u },

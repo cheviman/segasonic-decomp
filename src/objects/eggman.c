@@ -3,15 +3,30 @@
  *    Description: Eggman: his booth that slides in during his speeches, the speech scripts (stages 3, 8, A), his scene with the button box in stage B and the sliding door, his teleport (never spawned)
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
  */
 #include "game.h"
 
+/* the colour sets of what this file draws */
+#define PALETTE_BOOTH_EGGMAN     0x8200u
+#define PALETTE_BOOTH_BACKDROP   0x8210u
+#define PALETTE_TELEPORT_EGGMAN  0x8220u
+#define PALETTE_SCENE_EGGMAN     0x81F0u
+#define PALETTE_BUTTON_BOX       0x11D0u
+#define PALETTE_SLIDING_DOOR     0x9070u
+
 /* the steps of the booth's animation */
 #define BOOTH_STEPS 29
+
+/* how far above its row on the screen the sliding door is sorted */
+#define SLIDING_DOOR_DEPTH_LIFT 80
+/* the frame of eggman_booth_frames the booth's sound goes with */
+#define BOOTH_FRAME_WITH_SOUND 11
+/* the entry of eggman_teleport_steps that ends the teleport */
+#define TELEPORT_END 0xFFu
 
 /* Spawns Eggman's booth, a two-part object that slides in at the top of the screen (eggman_booth_slide_in):
    Eggman, his first step held 47 frames, and the backdrop. Does nothing more when no object is free. */
@@ -24,16 +39,18 @@ void spawn_eggman_booth(void)
 	booth = spawn_object_with_pieces(&last);
 	if (booth != NULL)
 	{
-		booth->sprite_flags |= 0x100u;
+		booth->sprite_flags |= SPRITE_OPAQUE;
 		booth->eggman_booth.step_timer = 47;
-		booth->sprite_palette = 0x8200u;
+		booth->sprite_palette = PALETTE_BOOTH_EGGMAN;
 		booth->screen_x = 159;
 		booth->handler = eggman_booth_slide_in;
-		booth = booth->child;
-		booth->sprite_frame = 0x5718u;
-		booth->sprite_palette = 0x8210u;
-		booth->screen_x = 159;
-		booth->sprite_flags |= 0x100u;
+
+		struct object *backdrop = booth->child;
+
+		backdrop->sprite_frame = PICTURE_EGGMAN_BOOTH_BACKDROP;
+		backdrop->sprite_palette = PALETTE_BOOTH_BACKDROP;
+		backdrop->screen_x = 159;
+		backdrop->sprite_flags |= SPRITE_OPAQUE;
 	}
 }
 
@@ -79,19 +96,21 @@ void eggman_booth_animate(void)
 }
 
 /* Draws the booth's two parts at screen_y = slide_y, on top: Eggman with the frame eggman_booth_steps gives
-   for step (eggman_booth_frames), then the backdrop. Plays sound 65 on every frame that shows frame 11,
-   except in stages 0 and 5. */
+   for step (eggman_booth_frames), then the backdrop. Plays SOUND_EGGMAN_BOOTH on every frame that shows
+   BOOTH_FRAME_WITH_SOUND, except on the tower top and in the cage stage. */
 void draw_eggman_booth(void)
 {
-	current_object->screen_y = object_cursor->eggman_booth.slide_y;
+	current_object->screen_y = current_object->eggman_booth.slide_y;
 	const uint8_t booth_frame = eggman_booth_steps[current_object->eggman_booth.step];
 	current_object->sprite_frame = eggman_booth_frames[booth_frame];
-	if (game->stage != 0u && game->stage != 5u && booth_frame == 11)
+	if (game->stage != STAGE_TOWER_TOP && game->stage != STAGE_CAGE && booth_frame == BOOTH_FRAME_WITH_SOUND)
 		play_sound(SOUND_EGGMAN_BOOTH);
-	queue_sprite_in_bucket(0u);
-	current_object = current_object->child;
-	current_object->screen_y = object_cursor->eggman_booth.slide_y;
-	queue_sprite_in_bucket(0u);
+	queue_sprite_on_top(current_object);
+
+	struct object *backdrop = current_object->child;
+
+	backdrop->screen_y = current_object->eggman_booth.slide_y;
+	queue_sprite_on_top(backdrop);
 }
 
 /* Unused: spawns a two-part object (spawn_object_with_pieces) and gives it eggman_teleport_init, without
@@ -111,12 +130,14 @@ void spawn_eggman_teleport(void)
    Only spawn_eggman_teleport, which nothing calls, spawns it. */
 void eggman_teleport_init(void)
 {
-	current_object->sprite_scale = 0x180;
-	current_object->sprite_flags |= 0x100u;
-	current_object->sprite_palette = 0x8220u;
+	current_object->sprite_scale = SCALE_FULL * 3 / 2;
+	current_object->sprite_flags |= SPRITE_OPAQUE;
+	current_object->sprite_palette = PALETTE_TELEPORT_EGGMAN;
 	current_object->handler = eggman_teleport_animate;
-	current_object = current_object->child;
-	current_object->sprite_frame = 0x79A8u;
+
+	struct object *beam = current_object->child;
+
+	beam->sprite_frame = PICTURE_STAGE_0A_TORNADO_COLUMN;
 }
 
 /* Steps Eggman through eggman_teleport_steps, each frame of eggman_teleport_frames held its
@@ -125,12 +146,12 @@ void eggman_teleport_init(void)
    frames out of 4. */
 void eggman_teleport_animate(void)
 {
-	unproject_object();
+	unproject_object(current_object);
 	if (current_object->eggman_teleport.step_timer-- == 0u)
 	{
 		const uint8_t frame_index = eggman_teleport_steps[current_object->eggman_teleport.step];
 		current_object->eggman_teleport.frame_index = frame_index;
-		if (frame_index == 0xFF)
+		if (frame_index == TELEPORT_END)
 		{
 			delete_object_and_children();
 			return;
@@ -139,19 +160,19 @@ void eggman_teleport_animate(void)
 		current_object->eggman_teleport.step_timer = eggman_teleport_durations[frame_index];
 		current_object->eggman_teleport.step++;
 	}
-	current_object->eggman_teleport.beam_phase = (current_object->eggman_teleport.beam_phase + 1u) & 1u;
+	current_object->eggman_teleport.beam_phase = (current_object->eggman_teleport.beam_phase + 1u) % 2u;
 	if (current_object->eggman_teleport.beam_phase != 0u)
 	{
-		current_object = current_object->child;
-		place_sprite_at_cursor_floor();
-		current_object->sprite_palette = 0u;
-		current_object->screen_x += 8u;
-		queue_sprite_at_depth((uint16_t)(current_object->screen_y - 2u));
-		current_object = object_cursor;
+		struct object *beam = current_object->child;
+
+		place_sprite_at_current_floor(beam);
+		beam->sprite_palette = 0u;
+		beam->screen_x += 8u;
+		queue_sprite_at_depth(beam, beam->screen_y - 2u);
 	}
-	current_object->eggman_teleport.flicker_phase = (current_object->eggman_teleport.flicker_phase + 1u) & 3u;
+	current_object->eggman_teleport.flicker_phase = (current_object->eggman_teleport.flicker_phase + 1u) % 4u;
 	if (current_object->eggman_teleport.flicker_phase != 0u)
-		queue_sprite_at_floor();
+		queue_sprite_at_floor(current_object);
 }
 
 /* eggman_scene.phase: nothing tests EGGMAN_TALKING; the button box waits for EGGMAN_PRESSED */
@@ -161,18 +182,20 @@ enum
 	EGGMAN_PRESSED = 2
 };
 
-/* Sets up Eggman's scene in stage 11: Eggman (first wait 60 frames) with eggman_scene_wait, and his shadow.
+/* Sets up Eggman's scene in stage B: Eggman (first wait 60 frames) with eggman_scene_wait, and his shadow.
    Spawns the button box beside him, 30 back in projected x and 18 on in projected y. */
 void eggman_scene_init(void)
 {
-	current_object->sprite_frame = 0x88A8u;
-	current_object->sprite_palette = 0x81F0u;
-	current_object->sprite_flags |= 0x100u;
+	current_object->sprite_frame = PICTURE_EGGMAN_SCENE_TALK;
+	current_object->sprite_palette = PALETTE_SCENE_EGGMAN;
+	current_object->sprite_flags |= SPRITE_OPAQUE;
 	current_object->eggman_scene.step_timer = 60;
 	current_object->handler = eggman_scene_wait;
-	current_object = current_object->child;
-	current_object->sprite_frame = 0xAA50u;
-	current_object->sprite_palette = 0x9FFEu;
+
+	struct object *shadow = current_object->child;
+
+	shadow->sprite_frame = PICTURE_EGGMAN_SCENE_SHADOW;
+	shadow->sprite_palette = PALETTE_SHADOW;
 
 	game->spawn_count = 1u;
 	struct object *box = spawn_object_with_pieces(NULL);
@@ -188,7 +211,7 @@ void eggman_scene_init(void)
    players' sequence of the stage waits for, and starts eggman_scene_pause. */
 void eggman_scene_wait(void)
 {
-	if ((int16_t)game->scroll_position <= 4032)
+	if (scrolled_since(4032) <= 0)
 	{
 		eggman_scene_move();
 		return;
@@ -199,14 +222,20 @@ void eggman_scene_wait(void)
 	eggman_scene_pause();
 }
 
+/* While step_timer counts down, moves and draws Eggman and returns true. */
+static bool eggman_scene_waiting(void)
+{
+	if (current_object->eggman_scene.step_timer-- == 0u)
+		return false;
+	eggman_scene_move();
+	return true;
+}
+
 /* Draws Eggman for step_timer frames (60 from eggman_scene_init), then starts eggman_scene_talk. */
 void eggman_scene_pause(void)
 {
-	if (current_object->eggman_scene.step_timer-- != 0u)
-	{
-		eggman_scene_move();
+	if (eggman_scene_waiting())
 		return;
-	}
 	current_object->eggman_scene.step_timer = 0u;
 	current_object->eggman_scene.phase = EGGMAN_TALKING;
 	current_object->handler = eggman_scene_talk;
@@ -219,14 +248,14 @@ static void eggman_scene_talk_frame(void)
 	if (current_object->eggman_scene.talk_timer-- == 0u)
 	{
 		current_object->eggman_scene.talk_timer = 6u;
-		current_object->sprite_frame = eggman_talk_frames[eggman_talk_steps[(uint8_t)current_object->eggman_scene.step]];
-		current_object->eggman_scene.step = (uint8_t)(current_object->eggman_scene.step + 1) % 10;
+		current_object->sprite_frame = eggman_talk_frames[eggman_talk_steps[current_object->eggman_scene.step]];
+		current_object->eggman_scene.step = (current_object->eggman_scene.step + 1) % 10;
 	}
 	eggman_scene_move();
 }
 
 /* Eggman talks: each time step_timer runs out, the next of three message boxes, its kind, time and sound by
-   direction, which counts them; a new talking frame every 7 frames. After the third,
+   lines_said, which counts them; a new talking frame every 7 frames. After the third,
    eggman_scene_press_button. */
 void eggman_scene_talk(void)
 {
@@ -235,7 +264,7 @@ void eggman_scene_talk(void)
 		eggman_scene_talk_frame();
 		return;
 	}
-	if ((int16_t)current_object->eggman_scene.lines_said > 2)
+	if (current_object->eggman_scene.lines_said > 2)
 	{
 		current_object->eggman_scene.step = 0;
 		current_object->eggman_scene.step_timer = 0u;
@@ -252,21 +281,24 @@ void eggman_scene_talk(void)
 	eggman_scene_talk_frame();
 }
 
+/* eggman_scene.step while he presses: the frame whose showing puts the box's button down */
+enum
+{
+	PRESS_STEP_BUTTON_DOWN = 5
+};
+
 /* Plays Eggman's 7 button-pressing frames (eggman_press_frames, each held its eggman_press_durations). When
    the fifth shows, the box's button goes down and the escape starts; after the last, eggman_scene_run_off
    with a 60-frame wait. */
 void eggman_scene_press_button(void)
 {
-	if (current_object->eggman_scene.step_timer-- != 0u)
-	{
-		eggman_scene_move();
+	if (eggman_scene_waiting())
 		return;
-	}
 	const uint8_t step = current_object->eggman_scene.step;
 	current_object->eggman_scene.step_timer = eggman_press_durations[step];
 	current_object->sprite_frame = eggman_press_frames[step];
 	current_object->eggman_scene.step++;
-	if (current_object->eggman_scene.step == 5)
+	if (current_object->eggman_scene.step == PRESS_STEP_BUTTON_DOWN)
 	{
 		current_object->eggman_scene.phase = EGGMAN_PRESSED;
 		game->escape_started = 1u;
@@ -286,14 +318,11 @@ void eggman_scene_press_button(void)
    each time. */
 void eggman_scene_run_off(void)
 {
-	if (current_object->eggman_scene.step_timer-- != 0u)
-	{
-		eggman_scene_move();
+	if (eggman_scene_waiting())
 		return;
-	}
 	current_object->eggman_scene.step_timer = 2u;
-	current_object->sprite_frame = eggman_run_frames[(uint8_t)current_object->eggman_scene.step];
-	current_object->eggman_scene.step = (uint8_t)(current_object->eggman_scene.step + 1) % 8;
+	current_object->sprite_frame = eggman_run_frames[current_object->eggman_scene.step];
+	current_object->eggman_scene.step = (current_object->eggman_scene.step + 1) % 8;
 	int32_t gain_x = 0, gain_y = 0;
 	direction_to_speed(32, 672, &gain_x, &gain_y);
 	current_object->speed_x += gain_x;
@@ -306,22 +335,24 @@ void eggman_scene_run_off(void)
    frame at his floor, 4 lower, under everything. */
 void eggman_scene_move(void)
 {
-	move_object_projected();
-	fall_to_floor();
-	queue_sprite_in_bucket(0u);
+	move_object_projected(current_object);
+	fall_to_floor(current_object);
+	queue_sprite_on_top(current_object);
 	if (delete_if_off_screen())
 	{
 		game->scroll_mode = SCROLL_FOLLOW_PLAYERS;
 		game->stage_trigger_bits = 0u;
 		return;
 	}
-	current_object = current_object->child;
-	if (current_object->eggman_scene_shadow.blink-- == 0u)
+
+	struct object *shadow = current_object->child;
+
+	if (shadow->eggman_scene_shadow.blink-- == 0u)
 	{
-		current_object->eggman_scene_shadow.blink = 1u;
-		const uint8_t bucket = place_sprite_at_cursor_floor();
-		current_object->screen_y += 4u;
-		queue_sprite_in_bucket(bucket);
+		shadow->eggman_scene_shadow.blink = 1u;
+		const uint8_t bucket = place_sprite_at_current_floor(shadow);
+		shadow->screen_y += 4u;
+		queue_sprite_in_bucket(shadow, bucket);
 	}
 }
 
@@ -337,8 +368,8 @@ enum
 void button_box_init(void)
 {
 	current_object->button_box.step_timer = 180;
-	current_object->sprite_frame = 0x8928u;
-	current_object->sprite_palette = 0x11D0u;
+	current_object->sprite_frame = PICTURE_EGGMAN_BUTTON_BOX_RISE;
+	current_object->sprite_palette = PALETTE_BUTTON_BOX;
 	current_object->handler = button_box_wait;
 }
 
@@ -406,19 +437,19 @@ void button_box_press(void)
    frame it is deleted. */
 void draw_button_box(void)
 {
-	unproject_object();
+	unproject_object(current_object);
 	delete_if_off_screen();
-	queue_sprite_in_bucket(255);
+	queue_sprite_in_bucket(current_object, BUCKET_BACK);
 }
 
-/* Sets up stage 11's sliding door: the main object is a clip of the sprites with a solid box 230 x 33, 256
+/* Sets up stage B's sliding door: the main object is a clip of the sprites with a solid box 230 x 33, 256
    high; its second part the door, its third a second clip. After open_delay 10, sliding_door_wait. */
 void sliding_door_init(void)
 {
 	current_object->sprite_flags = VIDEO_SPRITE_CLIP_INSIDE;
-	current_object->sprite_frame = 0x7FFu;
-	current_object->sprite_palette = 0u;
-	current_object->sprite_scale = 0x7FF;
+	current_object->clip_bottom = CLIP_EDGE_OPEN;
+	current_object->clip_left = 0u;
+	current_object->clip_right = CLIP_EDGE_OPEN;
 	current_object->flags |= FLAG_BOX;
 	current_object->hitbox_size_x = 230;
 	current_object->hitbox_size_y = 33;
@@ -428,13 +459,17 @@ void sliding_door_init(void)
 	current_object->kind = CONTACT_SOLID_STURDY;
 	current_object->sliding_door.open_delay = 10;
 	current_object->handler = sliding_door_wait;
-	current_object = current_object->child;
-	current_object->sprite_flags = 6u;
-	current_object->sprite_frame = 0x7830u;
-	current_object->sprite_palette = 0x9070u;
-	current_object = current_object->child;
-	current_object->sprite_flags = VIDEO_SPRITE_CLIP_INSIDE;
-	current_object->sprite_frame = 0x7FFu;
+
+	struct object *door = current_object->child;
+
+	door->sprite_flags = SPRITE_FROM_LEFT | SPRITE_ANCHOR_FEET;
+	door->sprite_frame = PICTURE_EGGMAN_SLIDING_DOOR_DOOR;
+	door->sprite_palette = PALETTE_SLIDING_DOOR;
+
+	struct object *door_clip = door->child;
+
+	door_clip->sprite_flags = VIDEO_SPRITE_CLIP_INSIDE;
+	door_clip->clip_bottom = CLIP_EDGE_OPEN;
 }
 
 /* Waits until every playing player has stage_b_path_done set, with at least one playing; then counts down
@@ -445,9 +480,9 @@ void sliding_door_wait(void)
 
 	for (int player = 0; player < 3; player++)
 	{
-		if ((int8_t)game->player_statuses[player] >= 0)
+		if (game->player_statuses[player] < STATUS_IN_PLAY)
 			ready_players++;
-		else if (game->players[player].stage_b_path_done != 0u)
+		else if (game->players[player].stage_b_path_done)
 		{
 			done_players++;
 			ready_players++;
@@ -474,7 +509,7 @@ void sliding_door_open(void)
 	}
 	current_object->speed_x = 0;
 	current_object->speed_y = 0;
-	game->sliding_door_opened = 0xFFu;
+	game->sliding_door_opened = true;
 	current_object->handler = sliding_door_draw;
 	sliding_door_draw();
 }
@@ -483,22 +518,26 @@ void sliding_door_open(void)
    the clip, the door at its place, and the second clip, whose edges follow the door. */
 void sliding_door_draw(void)
 {
-	move_object_projected();
+	move_object_projected(current_object);
 	if (delete_if_off_screen())
 		return;
-	queue_sprite_at_depth((uint16_t)(current_object->screen_y - 80u));
-	add_to_touchable_list();
-	current_object = current_object->child;
-	place_sprite_near_cursor(0u, 0u);
-	queue_sprite_at_depth((uint16_t)(object_cursor->screen_y - 80u));
-	current_object = current_object->child;
-	current_object->sprite_palette = object_cursor->screen_x;
-	current_object->sprite_scale = 1023u - object_cursor->projected_x + object_cursor->screen_x;
-	queue_sprite_at_depth((uint16_t)(object_cursor->screen_y - 80u));
+	queue_sprite_at_depth(current_object, current_object->screen_y - SLIDING_DOOR_DEPTH_LIFT);
+	add_to_touchable_list(current_object);
+
+	struct object *door = current_object->child;
+
+	place_sprite_near_current(door, 0u, 0u);
+	queue_sprite_at_depth(door, current_object->screen_y - SLIDING_DOOR_DEPTH_LIFT);
+
+	struct object *door_clip = door->child;
+
+	door_clip->clip_left = current_object->screen_x;
+	door_clip->clip_right = 1023u - current_object->projected_x + current_object->screen_x;
+	queue_sprite_at_depth(door_clip, current_object->screen_y - SLIDING_DOOR_DEPTH_LIFT);
 }
 
 /* Starts one of Eggman's speeches: the script of the object's sprite_frame (stage 3 uses 1, stage 8 0,
-   stage 10 3), then eggman_speech_run. */
+   stage A 3), then eggman_speech_run. */
 void eggman_speech_start(void)
 {
 	current_object->eggman_speech.frame_count = 0;
@@ -512,7 +551,7 @@ void eggman_speech_start(void)
    restarting frame_count; SPEECH_WAIT stays there for good; the two end commands delete the object. */
 void eggman_speech_run(void)
 {
-	if (game->current_game_mode == GAME_MODE_SCREEN_WIPE)
+	if (game->running_game_mode == GAME_MODE_SCREEN_WIPE)
 		return;
 	current_object->eggman_speech.frame_count++;
 	const struct eggman_speech_step *step = current_object->eggman_speech.script;

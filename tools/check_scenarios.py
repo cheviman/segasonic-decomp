@@ -3,7 +3,7 @@ Name:        check_scenarios.py
 Description: plays the control scripts and compares the game's state, picture and sound, frame by frame, with the reference
 Version:     1.0.0
 Created:     24-12-2026
-Modified:    26-12-2026
+Modified:    28-12-2026
 Author:      Sebastian Toyos
 
 Usage: python tools/check_scenarios.py [NAME ...] [--jobs N] [--bin DIR] [--runner COMMAND] [--no-state] [--save]
@@ -15,13 +15,12 @@ Usage: python tools/check_scenarios.py [NAME ...] [--jobs N] [--bin DIR] [--runn
   --no-state the picture and the sound only: the state's numbers are a 64-bit little-endian host's
   --save     write what the game does now as the reference: only after a change of the game that is meant
   --original plays the scripts on the original program too (s32ref: MAME's V60, Z80 and System 32 video; ROM set in rom/)
-             and says the frames whose picture is not the original's: there are none (docs/details.md).
+             and says the frames whose picture is not the original's (docs/details.md says which, and why).
              The original takes the same scripts by address, tools/reference/controls
 
 tests/reference.txt has one line a script: its frames, and a SHA-256 of each list of numbers the headless game writes, one
 a frame: the state by its members' names (--state-hashes), the picture (--video-hashes) and the sound's samples
-(--sound-hashes). It was written by the game that was identical to the original in the 98 scripts, in step with it
-(docs/details.md). The lists stay in build/check/NAME.*, and those of --save in build/reference/NAME.*: with them there, a
+(--sound-hashes). docs/details.md says how it comes from the original. The lists stay in build/check/NAME.*, and those of --save in build/reference/NAME.*: with them there, a
 difference is told by its first frame.
 """
 import argparse

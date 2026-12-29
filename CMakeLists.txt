@@ -83,6 +83,7 @@ if(SONIC_ROM_FILES AND Python3_FOUND)
 			${CMAKE_SOURCE_DIR}/tools/fm_samples.py ${CMAKE_SOURCE_DIR}/tools/fm_designs.json
 			${CMAKE_SOURCE_DIR}/extract_assets.py ${CMAKE_SOURCE_DIR}/tools/make_pack.py
 			${CMAKE_SOURCE_DIR}/data_links.txt ${CMAKE_SOURCE_DIR}/symbols.txt
+			${CMAKE_SOURCE_DIR}/tile_sheets.txt ${CMAKE_SOURCE_DIR}/sprite_sheets.txt
 			${CMAKE_SOURCE_DIR}/src/table.c ${CMAKE_SOURCE_DIR}/src/records.c
 			${CMAKE_SOURCE_DIR}/tools/sonic_rom.py ${CMAKE_SOURCE_DIR}/tools/core/asset_formats.py
 			${CMAKE_SOURCE_DIR}/tools/core/data_formats.py

@@ -1,9 +1,9 @@
 /**
  *    Name:        system/main.c
- *    Description: the machine's main program: power-on and boot, the frame loop, the attract mode and the system modes, the frame wait and the controls, the interrupt handlers
+ *    Description: the machine's main program: power-on and boot, the frame loop, the attract mode and the system modes, the frame wait and the controls, what each vertical blank does
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
@@ -13,8 +13,31 @@
 
 #include "game.h"
 
-/* What the last drawing left: the test mode's first bitmap clear takes its fill from it (the original's
-   bug). */
+/* game->system_mode_step in an attract screen: two values set it up */
+enum screen_step
+{
+	SCREEN_STEP_SET_UP = 0,
+	SCREEN_STEP_SET_UP_2 = 2,
+};
+
+/* game->system_mode_step of the warning screen (attract_warning) */
+enum warning_step
+{
+	WARNING_SET_UP = 0,
+	WARNING_WAIT = 1,
+	WARNING_DONE = 2,
+	WARNING_SET_UP_2 = 4,
+};
+
+#define TRACKBALL_AXES       6u
+#define TRACKBALL_FASTEST    96       /* a movement past it either way is left out */
+#define DEMO_BUTTONS_SHIFT   25u      /* where a demo's three buttons sit in the inputs */
+#define DEMO_BUTTONS         (7u << DEMO_BUTTONS_SHIFT)
+#define OUTPUTS_AT_POWER_ON  0x10u    /* the cabinet's outputs at the start */
+#define LAMPS_ALL            0x1Fu    /* the lamps' event that lights them all */
+#define SPRITE_FLIP_KEPT     0xFF04u  /* what a frame keeps of sprite_buffer_flip: which pair of buffers it is on, and the high byte */
+#define DISPLAY_OFF_DONE     0xFFu    /* display_off_frames: nothing to count, the picture is on */
+#define POWER_SAVE_STEP      4u       /* what power_time_save_divider loses a frame: it goes round every 64 */
 
 /* Power-on: the machine is set up; then for ever:
    init_system, frames (wait_for_frame, game_frame) until test_mode is set, test mode while it lasts,
@@ -31,18 +54,16 @@ void boot(void)
 		for (;;)
 		{
 			wait_for_frame();
-			if (game->test_mode != 0u)
+			if (game->test_mode)
 				break;
 			game_frame();
 		}
-		/* the first bitmap clear of the test mode takes its fill from what the last drawing left (the bug of the
-		   original) */
 		start_test_mode();
 		do
 		{
 			wait_for_frame();
 			run_test_mode();
-		} while (game->test_mode != 0u);
+		} while (game->test_mode);
 		game->system_mode = SYSTEM_MODE_TITLE;
 		game->system_mode_step = 0u;
 	}
@@ -83,128 +104,59 @@ static void run_system_mode_frame(void)
 	draw_queued_strings(build_sprite_list());
 }
 
-/* A frame of boot's loop: frame_counter + 1; outside system modes 0 and 6 the attract credits, and a
-   start (a player's button with setting_no_start_buttons) pressed with enough credits for cabinet_config
-   starts the game (run_frame_start_game; configs 2 and 3 through run_frame_check_p2_start); else
-   system_mode's handler, run_objects, build_sprite_list, draw_queued_strings. */
+/* A start pressed (a player's trackball button with setting_no_start_buttons) with credits enough for it,
+   by cabinet_config: the common block for any player, or the player's own with chutes of their own. */
+static bool start_pressed(uint32_t needed)
+{
+	switch (game->cabinet_config)
+	{
+	case CABINET_2_PLAYERS:
+	case CABINET_3_PLAYERS:
+	case CABINET_UNUSED:
+		if (game->credit_blocks[0].credits < needed)
+			return false;
+		if ((game->inputs_pressed & (join_button(0u) | join_button(1u))) != 0u)
+			return true;
+		return (game->cabinet_config & CABINET_THREE_PLAYERS_BIT) != 0u && (game->inputs_pressed & join_button(2u)) != 0u;
+	case CABINET_3_PLAYERS_OWN_CHUTES:
+		if (game->credit_blocks[2].credits >= needed && (game->inputs_pressed & join_button(2u)) != 0u)
+			return true;
+		/* then players 2 and 1, as on a cabinet of two */
+		/* fall through */
+	case CABINET_2_PLAYERS_OWN_CHUTES:
+		return (game->credit_blocks[1].credits >= needed && (game->inputs_pressed & join_button(1u)) != 0u)
+			|| (game->credit_blocks[0].credits >= needed && (game->inputs_pressed & join_button(0u)) != 0u);
+	}
+	return false;
+}
+
+/* A frame of boot's loop: frame_counter + 1; outside the warning screen and the game the attract credits, and
+   a start with credits (start_pressed) starts the game (run_frame_start_game); else system_mode's handler,
+   run_objects, build_sprite_list, draw_queued_strings. */
 void game_frame(void)
 {
-	uint32_t credits_needed = 0u, start_bit = 0u;
-
 	game->frame_counter++;
-	if (game->system_mode == 0u || game->system_mode == 6u)
+	if (game->system_mode == SYSTEM_MODE_WARNING || game->system_mode == SYSTEM_MODE_GAME)
 	{
 		run_system_mode_frame();
 		return;
 	}
 	draw_attract_credits();
-	credits_needed = game->credits_per_start;
-	if (game->free_play != 0u)
-		credits_needed = 0u;
-	switch (game->cabinet_config)
-	{
-	case 0:
-	case 1:
-	case 4:
-		if (game->credit_blocks[0].credits < (uint8_t)credits_needed)
-		{
-			run_system_mode_frame();
-			return;
-		}
-		if (game->setting_no_start_buttons != 0u)
-		{
-			if ((game->inputs_pressed & 0x10000u) != 0u || (game->inputs_pressed & 0x1000000u) != 0u)
-			{
-				run_frame_start_game();
-				return;
-			}
-		}
-		else if ((game->inputs_pressed & 0x10u) != 0u || (game->inputs_pressed & 0x20u) != 0u)
-		{
-			run_frame_start_game();
-			return;
-		}
-		if ((game->cabinet_config & 1u) == 0u)
-		{
-			run_system_mode_frame();
-			return;
-		}
-		start_bit = 0x12u;
-		if (game->setting_no_start_buttons == 0u)
-			start_bit = 7u;
-		if ((game->inputs_pressed & (1u << (start_bit & 31u))) != 0u)
-		{
-			run_frame_start_game();
-			return;
-		}
+	if (start_pressed(game->free_play != 0u ? 0u : game->credits_per_start))
+		run_frame_start_game();
+	else
 		run_system_mode_frame();
-		return;
-	case 2:
-		run_frame_check_p2_start(credits_needed);
-		return;
-	case 3:
-		if (game->credit_blocks[2].credits < (uint8_t)credits_needed)
-		{
-			run_frame_check_p2_start(credits_needed);
-			return;
-		}
-		start_bit = 0x12u;
-		if (game->setting_no_start_buttons == 0u)
-			start_bit = 7u;
-		if ((game->inputs_pressed & (1u << (start_bit & 31u))) != 0u)
-		{
-			run_frame_start_game();
-			return;
-		}
-		run_frame_check_p2_start(credits_needed);
-		return;
-	}
 }
 
-/* The start check of game_frame for the individual coin chutes (cabinet_config 2, and 3 after player 3's
-   start): player 2's start (bit 5; player 2's button, bit 0x18, with setting_no_start_buttons) with
-   enough credits of its own, or player 1's (bit 4 or 0x10) with player 1's, starts the game
-   (run_frame_start_game); else the system mode's handler and the rest of the frame. */
-void run_frame_check_p2_start(uint32_t credits_needed)
-{
-	uint32_t start_bit = 0u;
-
-	if ((uint8_t)credits_needed <= game->credit_blocks[1].credits)
-	{
-		start_bit = 0x18u;
-		if (game->setting_no_start_buttons == 0u)
-			start_bit = 5u;
-		if ((game->inputs_pressed & (1u << (start_bit & 31u))) != 0u)
-		{
-			run_frame_start_game();
-			return;
-		}
-	}
-	if (game->credit_blocks[0].credits < (uint8_t)credits_needed)
-	{
-		run_system_mode_frame();
-		return;
-	}
-	start_bit = 0x10u;
-	if (game->setting_no_start_buttons == 0u)
-		start_bit = 4u;
-	if ((game->inputs_pressed & (1u << (start_bit & 31u))) == 0u)
-	{
-		run_system_mode_frame();
-		return;
-	}
-	run_frame_start_game();
-}
-
-/* A start pressed with credits: system_mode 6 (the game), game_mode 0, system_mode_step 0,
-   game_in_progress 0xFF; then the rest of the frame: run_game_mode, run_objects, build_sprite_list,
+/* A start pressed with credits: system_mode to the game, game_mode to its start, system_mode_step 0,
+   game_in_progress set; then the rest of the frame: run_game_mode, run_objects, build_sprite_list,
    draw_queued_strings. */
 void run_frame_start_game(void)
 {
 	game->system_mode = SYSTEM_MODE_GAME;
 	game->game_mode = GAME_MODE_START_GAME;
 	game->system_mode_step = 0u;
-	game->game_in_progress = 0xFFu;
+	game->game_in_progress = true;
 	run_system_mode_frame();
 }
 
@@ -215,10 +167,10 @@ static void clear_attract_init_flags(void)
 	game->stage_init_flags &= ~(INIT_MESSAGE_1_ERASED | INIT_MESSAGE_2_ERASED | INIT_MESSAGE_3_ERASED);
 }
 
-/* The first frame of an attract screen: system_mode_step 0 or 2 */
+/* The first frame of an attract screen */
 static bool screen_starting(void)
 {
-	return game->system_mode_step == 0u || game->system_mode_step == 2u;
+	return game->system_mode_step == SCREEN_STEP_SET_UP || game->system_mode_step == SCREEN_STEP_SET_UP_2;
 }
 
 /* The title: once, the display off for 2 frames, screen mode 0, the text layer and the
@@ -233,12 +185,9 @@ void attract_title(void)
 		set_screen_mode(0u);
 		video_text_clear();
 		reset_objects();
-		game->unused_title_byte_3 = 0u;
 		game->sega_logo_step = 0u;
 		game->title_scene_built = 0u;
 		game->scroll_skip_open = 0u;
-		game->unused_title_byte_1 = 0u;
-		game->unused_title_byte_2 = 0u;
 		game->current_screen = SYSTEM_MODE_TITLE;
 		game->system_mode_step++;
 		clear_attract_init_flags();
@@ -325,13 +274,10 @@ void init_system(void)
 	game->frames_to_wait = 0;
 	game->frames_per_wait = 0u;
 	game->debug_pause = 0u;
-	game->unused_frame_byte = 0u;
-	game->test_mode = 0u;
+	game->test_mode = false;
 	game->vblank_copies_pending = 0u;
-	game->sprite_list_ready = 0u;
-	game->screen_mode = 0u;
-	game->game_in_progress = 0u;
-	game->unused_system_byte = 0u;
+	game->sprite_list_ready = false;
+	game->game_in_progress = false;
 	game->vblank_copy_count = 0u;
 	game->attract_step = 0u;
 	game->stage_init_flags = 0u;
@@ -372,12 +318,12 @@ void init_mixer(void)
 /* Sets the cabinet's outputs and the display up, and turns every lamp on. */
 void init_io_ports(void)
 {
-	platform_outputs_set(0x10u);
+	platform_outputs_set(OUTPUTS_AT_POWER_ON);
 	video_tile_bank_external(0u);
 	video_display_reset();
-	platform_outputs_set(0x10u);
+	platform_outputs_set(OUTPUTS_AT_POWER_ON);
 	video_tile_bank_external(0u);
-	platform_lamps_set(0x1Fu);
+	platform_lamps_set(LAMPS_ALL);
 }
 
 /* Zeroes the game's variables, keeping
@@ -397,9 +343,9 @@ void clear_game_state(void)
 void init_game_settings(void)
 {
 	game->cabinet_config = game->setting_cabinet_config;
-	game->game_in_progress = 0u;
+	game->game_in_progress = false;
 	game->demo_prompt_shown = 0u;
-	game->joining_closed = 0u;
+	game->joining_closed = false;
 	load_ranking();
 }
 
@@ -416,10 +362,10 @@ void wait_for_frames(void)
    attract_timer + 1, and reads the controls (read_controls). */
 void wait_for_frame(void)
 {
-	game->sprite_list_ready = 0xFFu;
+	game->sprite_list_ready = true;
 	platform_wait_frame(&game->frames_to_wait);
 	game->frames_to_wait = game->frames_per_wait;
-	game->sprite_buffer_flip &= 0xFF04u;
+	game->sprite_buffer_flip &= SPRITE_FLIP_KEPT;
 	game->sprite_list_start = game->sprite_back_buffer;
 	game->attract_timer++;
 	read_controls();
@@ -440,7 +386,7 @@ static int16_t *trackball_axis(uint32_t axis)
 void read_controls(void)
 {
 	uint32_t inputs = 0u, previous = 0u;
-	int8_t moved[6];
+	int8_t moved[TRACKBALL_AXES];
 	uint32_t axis = 0u;
 
 	inputs = platform_buttons(PLATFORM_PORT_B);
@@ -454,10 +400,9 @@ void read_controls(void)
 	game->inputs_pressed = previous & ~inputs;
 	game->inputs_released = ~previous & inputs;
 	platform_input_read(moved);
-	for (axis = 0u; axis < 6u; axis++)
+	for (axis = 0u; axis < TRACKBALL_AXES; axis++)
 	{
-		/* a movement past 96 is left out */
-		if (moved[axis] <= 96 && moved[axis] >= -96)
+		if (moved[axis] <= TRACKBALL_FASTEST && moved[axis] >= -TRACKBALL_FASTEST)
 			*trackball_axis(axis) = moved[axis];
 	}
 	for (axis = 0u; axis < 3u; axis++)
@@ -465,11 +410,11 @@ void read_controls(void)
 	play_demo_trackballs();
 }
 
-/* A demo is being played: current_screen 4 or 5, current_game_mode 3, no game in progress, no test
+/* A demo is being played: current_screen 4 or 5, running_game_mode 3, no game in progress, no test
    mode. */
 static bool demo_playing(void)
 {
-	return (int8_t)game->game_in_progress >= 0 && (int8_t)game->test_mode >= 0 && (game->current_screen == SYSTEM_MODE_DEMO_1 || game->current_screen == SYSTEM_MODE_DEMO_2) && game->current_game_mode == GAME_MODE_PLAY;
+	return !game->game_in_progress && !game->test_mode && (game->current_screen == SYSTEM_MODE_DEMO_1 || game->current_screen == SYSTEM_MODE_DEMO_2) && game->running_game_mode == GAME_MODE_PLAY;
 }
 
 /* In a demo: puts the 3 low bits of the byte at demo_input into bits 25-27 of inputs, the demo players'
@@ -478,8 +423,7 @@ uint32_t play_demo_buttons(uint32_t inputs)
 {
 	if (demo_playing())
 	{
-		inputs = (inputs & ~0x0E000000u) | (*game->demo_input & 7u) << 25;
-		game->demo_patched_inputs = inputs;
+		inputs = (inputs & ~DEMO_BUTTONS) | (*game->demo_input & 7u) << DEMO_BUTTONS_SHIFT;
 		game->demo_input++;
 	}
 	return inputs;
@@ -493,7 +437,7 @@ void play_demo_trackballs(void)
 
 	if (!demo_playing())
 		return;
-	for (axis = 0u; axis < 6u; axis++)
+	for (axis = 0u; axis < TRACKBALL_AXES; axis++)
 		*trackball_axis(axis) = *game->demo_input++;
 }
 
@@ -517,10 +461,10 @@ void pause_on_start_3(void)
    divisors take 59.64 frames a second, the last 60. */
 void split_frame_count(uint32_t frames, uint32_t frames_high, uint32_t *seconds, uint32_t *minutes, uint32_t *hours, uint32_t *days)
 {
-	const int64_t total = (int64_t)(((uint64_t)frames_high << 32) | frames);
-	uint32_t rest = (uint32_t)(total % FRAMES_PER_DAY);
+	const uint64_t total = (uint64_t)frames_high << 32 | frames;    /* cut: the high half goes over the low one's 32 bits */
+	uint32_t rest = total % FRAMES_PER_DAY;
 
-	*days = (uint32_t)(total / FRAMES_PER_DAY);
+	*days = total / FRAMES_PER_DAY;
 	*hours = rest / FRAMES_PER_HOUR;
 	rest %= FRAMES_PER_HOUR;
 	*minutes = rest / FRAMES_PER_MINUTE;
@@ -536,8 +480,8 @@ void attract_warning(void)
 {
 	switch (game->system_mode_step)
 	{
-	case 0:
-	case 4:
+	case WARNING_SET_UP:
+	case WARNING_SET_UP_2:
 		game->attract_timer = -600;
 		game->system_mode_step++;
 		game->display_off_frames = 3u;
@@ -551,10 +495,10 @@ void attract_warning(void)
 		game->sound_allowed_byte = 0u;
 		game->current_screen = SYSTEM_MODE_WARNING;
 		break;
-	case 1:
+	case WARNING_WAIT:
 		wait_attract_timer();
 		break;
-	case 2:
+	case WARNING_DONE:
 		advance_attract_screen();
 		break;
 	}
@@ -577,34 +521,36 @@ void wait_attract_timer(void)
 	}
 }
 
+/* Counts display_off_frames down; at 0 the display goes back on, and the count rests. */
+static void count_display_off(void)
+{
+	if (game->display_off_frames == DISPLAY_OFF_DONE)
+		return;
+	game->display_off_frames--;
+	if (game->display_off_frames == 0u)
+	{
+		video_display_on();
+		game->display_off_frames = DISPLAY_OFF_DONE;
+	}
+}
+
 /* The frame's start: the layers' mixing sent out, the pending vblank copies, vblank_start_hook, a sound
    command (send_sound_command); outside test mode count_frames_and_check_test_switch and, unless
-   free_play, update_coins; display_off_frames counts down and at 0 turns the display back on
-   (video_display_on); vblank_counter + 1. */
+   free_play, update_coins; then count_display_off. */
 void vblank_start(void)
 {
-	uint8_t frames_left = 0;
-
 	video_blending_send(mixer_blending());
 	if (game->vblank_copies_pending != 0u)
 		run_vblank_copies();
 	game->vblank_start_hook();
 	send_sound_command();
-	if (game->test_mode == 0u)
+	if (!game->test_mode)
 	{
 		count_frames_and_check_test_switch();
 		if (game->free_play == 0u)
 			update_coins();
 	}
-	frames_left = game->display_off_frames - 1u;
-	game->display_off_frames = frames_left;
-	if ((int8_t)frames_left <= 0)
-	{
-		if (frames_left == 0u)
-			video_display_on();
-		game->display_off_frames = 0xFFu;
-	}
-	game->vblank_counter++;
+	count_display_off();
 }
 
 /* The end of the frame's blanking: runs vblank_hook (the sprite buffer swap) unless debug_pause is set,
@@ -636,7 +582,7 @@ void run_vblank_copies(void)
 	for (; left > 0; left--, copy++)
 	{
 		uint32_t dest = copy->dest;
-		int repeats = (int8_t)(dest >> 24);
+		int repeats = (int8_t)(dest >> 24);    /* cut: the top byte is read signed: over 127 it is one copy */
 
 		for (;;)
 		{
@@ -659,7 +605,7 @@ void send_sound_command(void)
 		return;
 	command = &sound_commands[game->sound_queue[read_index]];
 	platform_sound_command(command->group, command->number);
-	game->sound_queue_read = (read_index + 1u) & 0x1Fu;
+	game->sound_queue_read = (read_index + 1u) % SOUND_QUEUE_RING;
 }
 
 /* Unused: ports F and E (service, test, coins, starts and the switches) together in
@@ -678,35 +624,37 @@ void read_service_inputs(void)
 	game->service_inputs_released = ~previous & inputs;
 }
 
+/* The power-on time into a copy of the bookkeeping. */
+static void save_power_on_time(enum saved_copy copy)
+{
+	struct saved_bookkeeping record;
+
+	platform_bookkeeping_load(copy, &record);
+	record.power_on_time = game->power_on_time;
+	record.power_on_time_high = game->power_on_time_high;
+	platform_bookkeeping_store(copy, &record);
+}
+
 /* From vblank_start outside test mode: power_on_time + 1 (carrying into power_on_time_high), saved
    to the bookkeeping and its backup copy every 64 frames; game_frames + 1; test_mode set when the test
-   switch or the cabinet's test button (inputs_pressed bits 1, 13) is pressed without service (bit 0). */
+   switch or the cabinet's test button (INPUT_TEST_PICK) is pressed without service (INPUT_SERVICE). */
 void count_frames_and_check_test_switch(void)
 {
-	uint8_t old_divider = 0;
+	const bool save_now = game->power_time_save_divider < POWER_SAVE_STEP;
 
 	game->power_on_time++;
 	if (game->power_on_time == 0u)
 		game->power_on_time_high++;
-	old_divider = game->power_time_save_divider;
-	game->power_time_save_divider = old_divider - 4u;
-	if (old_divider < 4u)
+	game->power_time_save_divider -= POWER_SAVE_STEP;
+	if (save_now)
 	{
-		struct saved_bookkeeping record;
-
-		platform_bookkeeping_load(SAVED_BLOCK, &record);
-		record.power_on_time = game->power_on_time;
-		record.power_on_time_high = game->power_on_time_high;
-		platform_bookkeeping_store(SAVED_BLOCK, &record);
+		save_power_on_time(SAVED_BLOCK);
 		update_bookkeeping_checksum();
-		platform_bookkeeping_load(SAVED_BACKUP, &record);
-		record.power_on_time = game->power_on_time;
-		record.power_on_time_high = game->power_on_time_high;
-		platform_bookkeeping_store(SAVED_BACKUP, &record);
+		save_power_on_time(SAVED_BACKUP);
 	}
 	game->game_frames++;
 	if ((game->inputs_pressed & INPUT_TEST_PICK) != 0u && (game->inputs_pressed & INPUT_SERVICE) == 0u)
-		game->test_mode = 0xFFu;
+		game->test_mode = true;
 }
 
 /* Reset: boot. */

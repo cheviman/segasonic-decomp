@@ -3,7 +3,7 @@
  *    Description: the bitmap layer: clearing it, its address, scroll and window, pixels, lines, spans and rectangles; an unused packed picture decoder and LZ unpacker
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
@@ -26,29 +26,35 @@
 #define LINE_UPWARDS   1u
 #define LINE_LEFTWARDS 2u
 
+#define EVERY_NIBBLE_16 0x1111u
+#define MIDDLE_NIBBLES 0x110u   /* a 4 bpp word's pixels 1 and 2... */
+#define OUTER_NIBBLES 0xF00Fu   /* ...and what is left of it */
+#define SLOPE_FRACTION 0xFFFFu  /* the fraction bits of a line's slope */
+#define COLOUR_SLOTS 16u        /* the packed picture's colour cache */
+#define RECENT_LITERALS 16u
+
 /* color's 4 bits where pixel x sits in its byte: an even x in the low half, an odd one in the high */
-static uint8_t color_nibble(uint32_t color, uint32_t x)
+static uint8_t color_nibble(uint8_t color, uint32_t x)
 {
-	return (x & 1u) != 0u ? (color & 0xFu) << 4 : color & 0xFu;
+	return (x & 1u) != 0u ? (color & LOW_NIBBLE) << 4 : color & LOW_NIBBLE;
 }
 
-/* color with its low byte changed. The rest, which the original leaves in a colour, shows where a level line or a row of
-   blocks repeats it. */
-static uint32_t with_low_byte(uint32_t color, uint8_t low)
+/* a byte with both its pixels in color */
+static uint8_t color_pair(uint8_t color)
 {
-	return color - (uint8_t)color + low;
+	return color_nibble(color, 0u) | color_nibble(color, 1u);
 }
 
 /* pixel x of the 4 bpp bitmap, in the byte at at */
-static void set_pixel_4bpp(video_pixel at, uint32_t x, uint32_t color)
+static void set_pixel_4bpp(video_pixel at, uint32_t x, uint8_t color)
 {
-	const uint8_t other_pixel = (x & 1u) != 0u ? 0x0Fu : 0xF0u;
+	const uint8_t other_pixel = (x & 1u) != 0u ? LOW_NIBBLE : HIGH_NIBBLE;
 
 	video_bitmap_write8(at, (video_bitmap_read8(at) & other_pixel) | color_nibble(color, x));
 }
 
 /* count pixels of column x of the 4 bpp bitmap, from at on, row_step bytes apart */
-static void draw_vertical_line_4bpp(video_pixel at, uint32_t x, uint32_t color, uint32_t count, uint32_t row_step)
+static void draw_vertical_line_4bpp(video_pixel at, uint32_t x, uint8_t color, uint32_t count, uint32_t row_step)
 {
 	uint32_t i = 0;
 
@@ -235,7 +241,7 @@ uint8_t read_picture_colour(const uint8_t *stream, struct picture_colour_slot *s
 	}
 	else
 	{
-		slot = packed_bits(stream, *bit_position) & 0xFu;
+		slot = packed_bits(stream, *bit_position) % COLOUR_SLOTS;
 		*bit_position += 4u;
 		if (newest != slot)
 		{
@@ -293,14 +299,14 @@ void unpack_lz_bytes(const uint8_t *packed, uint8_t *dest)
 			const uint8_t literal = packed_bits(packed, bit_position);
 
 			*dest++ = literal;
-			game->bitmap_work.recent_literals[literal_count++ & 0xFu] = literal;
+			game->bitmap_work.recent_literals[literal_count++ % RECENT_LITERALS] = literal;
 			bit_position += 8u;
 			if (--bytes_left == 0)
 				return;
 		}
 		else if (read_bit(packed, &bit_position) == 0u)
 		{
-			*dest++ = game->bitmap_work.recent_literals[packed_bits(packed, bit_position) & 0xFu];
+			*dest++ = game->bitmap_work.recent_literals[packed_bits(packed, bit_position) % RECENT_LITERALS];
 			bit_position += 4u;
 			if (--bytes_left == 0)
 				return;
@@ -319,12 +325,12 @@ void unpack_lz_bytes(const uint8_t *packed, uint8_t *dest)
 	}
 }
 
-/* Sets the bitmap layer up (set_up_bitmap_layer) and clears it: the drawing window filled with color less its
-   low 8 bits (at 4 bpp only its bottom row changes: fill_rect_unclipped). */
-void clear_bitmap_layer(uint8_t is_8bpp, uint32_t color)
+/* Sets the bitmap layer up (set_up_bitmap_layer) and clears it: the drawing window filled with colour 0 (at
+   4 bpp only its bottom row changes: fill_rect_unclipped). */
+void clear_bitmap_layer(uint8_t is_8bpp)
 {
 	set_up_bitmap_layer(is_8bpp != 0u);
-	fill_rect_unclipped(game->bitmap_window_left, game->bitmap_window_right, game->bitmap_window_bottom, game->bitmap_window_top, color & ~0xFFu);
+	fill_rect_unclipped(game->bitmap_window_left, game->bitmap_window_right, game->bitmap_window_bottom, game->bitmap_window_top, 0u);
 }
 
 /* Sets bitmap_address to the bitmap layer's first pixel, 0, 0. */
@@ -357,20 +363,8 @@ void set_bitmap_window(void)
    (clear_bitmap_layer turns them off). */
 void set_bitmap_clip(int16_t left, int16_t top, int16_t right, int16_t bottom)
 {
-	int16_t swap = 0;
-
-	if (right < left)
-	{
-		swap = left;
-		left = right;
-		right = swap;
-	}
-	if (bottom < top)
-	{
-		swap = top;
-		top = bottom;
-		bottom = swap;
-	}
+	sort_pair(&left, &right);
+	sort_pair(&top, &bottom);
 	video_planes_hide(VIDEO_WINDOWS_BITMAP);
 	video_window_set(VIDEO_WINDOW_OF_BITMAP, VIDEO_WINDOW_LEFT, left);
 	video_window_set(VIDEO_WINDOW_OF_BITMAP, VIDEO_WINDOW_TOP, top);
@@ -400,7 +394,7 @@ int32_t read_pixel(int16_t x, int16_t y)
 	if (game->bitmap_8bpp != 0u)
 		return video_bitmap_read8(video_pixel_at(game->bitmap_address, x, y));
 	pixels = video_bitmap_read8(video_pixel_at_4bpp(game->bitmap_address, x >> 1, y));
-	return (x & 1) != 0 ? pixels >> 4 : pixels & 0xF;
+	return (x & 1) != 0 ? pixels >> 4 : pixels & LOW_NIBBLE;
 }
 
 /* A sloped line at 8 bpp from at, columns across and rows down (both counted from the first pixel), a pixel
@@ -436,16 +430,16 @@ static void draw_sloped_line_8bpp(video_pixel at, uint32_t columns, uint32_t row
 			return;
 		at += major_step;
 		fraction += slope;
-		if (fraction > 0xFFFFu)
+		if (fraction > SLOPE_FRACTION)
 			at += minor_step;
-		fraction &= 0xFFFFu;
+		fraction &= SLOPE_FRACTION;
 	}
 }
 
 /* A sloped line at 4 bpp from pixel x, in the byte at at: columns and rows are the pixels it covers each way,
    row_step the bytes to the next row. The longer side takes a step per pixel, the shorter one where the slope
    carries; an exact diagonal carries every time. */
-static void draw_sloped_line_4bpp(video_pixel at, uint32_t x, uint32_t columns, uint32_t rows, uint32_t row_step, uint32_t color)
+static void draw_sloped_line_4bpp(video_pixel at, uint32_t x, uint32_t columns, uint32_t rows, uint32_t row_step, uint8_t color)
 {
 	const bool steep = columns <= rows;
 	uint32_t pixels_left = steep ? rows : columns;
@@ -459,9 +453,9 @@ static void draw_sloped_line_4bpp(video_pixel at, uint32_t x, uint32_t columns, 
 			return;
 		fraction += slope;
 
-		const bool carry = fraction > 0xFFFFu;
+		const bool carry = fraction > SLOPE_FRACTION;
 
-		fraction &= 0xFFFFu;
+		fraction &= SLOPE_FRACTION;
 		if (steep || carry)
 			at += row_step;
 		/* the next column: a new byte after an odd pixel */
@@ -474,18 +468,17 @@ static void draw_sloped_line_4bpp(video_pixel at, uint32_t x, uint32_t columns, 
 }
 
 /* draw_line at 4 bpp, for a line already inside the window: none of its coordinates is negative. */
-static void draw_inside_line_4bpp(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint32_t *color)
+static void draw_inside_line_4bpp(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint8_t color)
 {
 	const int32_t dx = end_x - start_x, dy = end_y - start_y;
 	const uint32_t columns = dx < 0 ? -dx : dx;
 	const uint32_t rows = dy < 0 ? -dy : dy;
-	const uint32_t line_color = *color;
 	int32_t row_step = VIDEO_BITMAP_ROW_4BPP;
 	video_pixel at = 0;
 
 	if (dy == 0)
 	{
-		*color = fill_span_4bpp(end_x, start_x, start_y, line_color);
+		fill_span_4bpp(end_x, start_x, start_y, color);
 		return;
 	}
 	if (dy < 0)
@@ -493,8 +486,7 @@ static void draw_inside_line_4bpp(uint32_t end_x, uint32_t end_y, uint32_t start
 	if (dx == 0)
 	{
 		at = video_pixel_in(game->bitmap_address, start_y * VIDEO_BITMAP_ROW_4BPP, start_x >> 1);
-		draw_vertical_line_4bpp(at, start_x, line_color, rows + 1u, row_step);
-		*color = with_low_byte(line_color, color_nibble(line_color, start_x));
+		draw_vertical_line_4bpp(at, start_x, color, rows + 1u, row_step);
 		return;
 	}
 	/* drawn from its left end */
@@ -505,18 +497,16 @@ static void draw_inside_line_4bpp(uint32_t end_x, uint32_t end_y, uint32_t start
 		row_step = -row_step;
 	}
 	at = video_pixel_at_4bpp(game->bitmap_address, start_x >> 1, start_y);
-	*color = with_low_byte(line_color, color_nibble(line_color, 1u));
-	draw_sloped_line_4bpp(at, start_x, columns + 1u, rows + 1u, row_step, line_color);
+	draw_sloped_line_4bpp(at, start_x, columns + 1u, rows + 1u, row_step, color);
 }
 
 /* draw_line at 8 bpp, for a line already inside the window. */
-static void draw_inside_line_8bpp(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint32_t *line_color)
+static void draw_inside_line_8bpp(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint8_t color)
 {
 	const int32_t dx = end_x - start_x, dy = end_y - start_y;
 	const uint32_t columns = dx < 0 ? -dx : dx;
 	const uint32_t rows = dy < 0 ? -dy : dy;
 	const struct line_direction_step *steps = NULL;
-	const uint8_t color = *line_color;
 	uint32_t direction = 0;
 	video_pixel at = 0;
 
@@ -526,8 +516,6 @@ static void draw_inside_line_8bpp(uint32_t end_x, uint32_t end_y, uint32_t start
 		if (dx < 0)
 			at -= columns;
 		fill_span_8bpp(at, columns, color);
-		if (columns > (at & 1u))
-			*line_color = color * 0x01010101u;
 		return;
 	}
 	if (dy < 0)
@@ -548,27 +536,34 @@ static void draw_inside_line_8bpp(uint32_t end_x, uint32_t end_y, uint32_t start
 	draw_sloped_line_8bpp(at, columns, rows, steps->column_step, steps->row_step, color);
 }
 
+/* A coordinate's low 16 bits, its sign kept. */
+static uint32_t coordinate_of(uint32_t value)
+{
+	const int16_t low = value;
+
+	return low;
+}
+
 /* Draws a line on the bitmap layer from start_x, start_y to end_x, end_y in color, clipped to the drawing
    window (get_point_outcode, clip_line_to_window; nothing when none of it is inside), at 4 or 8 bits per pixel
-   (bitmap_8bpp): the CRT test's border and crosshatch. unclipped_y is written only for a line that is clipped.
-   color comes back repeated for its pixels, and at 4 bpp draw_circle_polygon draws its next line with that (a bug kept). */
-void draw_line(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint32_t *color, uint32_t *unclipped_y)
+   (bitmap_8bpp): the CRT test's border and crosshatch. */
+void draw_line(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint8_t color)
 {
 	uint32_t outcode = 0, end_outcode = 0;
 
 	for (;;)
 	{
-		start_x = (int16_t)start_x;
-		start_y = (int16_t)start_y;
-		end_x = (int16_t)end_x;
-		end_y = (int16_t)end_y;
+		start_x = coordinate_of(start_x);
+		start_y = coordinate_of(start_y);
+		end_x = coordinate_of(end_x);
+		end_y = coordinate_of(end_y);
 		outcode = get_point_outcode(start_x, start_y);
 		end_outcode = get_point_outcode(end_x, end_y);
 		if ((outcode & end_outcode) != 0u)
 			return;
 		if ((outcode | end_outcode) == 0u)
 			break;
-		clip_line_to_window(outcode, end_outcode, &start_x, &start_y, &end_x, &end_y, unclipped_y);
+		clip_line_to_window(outcode, end_outcode, &start_x, &start_y, &end_x, &end_y);
 	}
 	if (game->bitmap_8bpp == 0u)
 		draw_inside_line_4bpp(end_x, end_y, start_x, start_y, color);
@@ -599,50 +594,44 @@ void draw_vertical_line_8bpp(video_pixel at, uint8_t color, uint16_t length, int
 
 /* The horizontal line of draw_line at 4 bits per pixel, between start_x and end_x on row start_y (two pixels
    a byte, the even one in the low half): a lone odd first pixel, a pair to reach an even byte, then eight
-   pixels at a time and a masked rest. The runs of eight repeat the whole of color, four bits on for each pixel:
-   returns what the last one wrote, or color without its bits 4 to 7 when there was none. */
-uint32_t fill_span_4bpp(int16_t end_x, int16_t start_x, uint16_t start_y, uint32_t color)
+   pixels at a time and a masked rest. */
+void fill_span_4bpp(int16_t end_x, int16_t start_x, uint16_t start_y, uint8_t color)
 {
+	const uint32_t run = color_pair(color) * EVERY_BYTE;
 	const bool backwards = end_x < start_x;
 	const uint16_t left = backwards ? end_x : start_x;
 	uint32_t pixels = (backwards ? start_x - end_x : end_x - start_x) + 1;
 	video_pixel at = video_pixel_right(video_pixel_at_4bpp(game->bitmap_address, 0u, start_y), left >> 1);
 
-	color &= ~0xF0u;
 	if ((left & 1u) != 0u)
 	{
 		set_pixel_4bpp(at, 1u, color);
 		at++;
 		if (--pixels == 0u)
-			return color;
+			return;
 	}
 	if ((at & 1u) != 0u)
 	{
 		if (pixels == 1u)
 		{
 			set_pixel_4bpp(at, 0u, color);
-			return color;
+			return;
 		}
-		video_bitmap_write8(at, color_nibble(color, 0u) | color_nibble(color, 1u));
+		video_bitmap_write8(at, color_pair(color));
 		at++;
 		pixels -= 2u;
-		if (pixels == 0u)
-			return color;
 	}
-	color *= 0x11111111u;
 	for (; pixels >= 8u; pixels -= 8u)
 	{
-		video_bitmap_write32(at, color);
+		video_bitmap_write32(at, run);
 		at += 4u;
 	}
 	if (pixels != 0u)
 	{
-		const uint32_t filled = ~(0xFFFFFFFFu << (pixels * 4u));
+		const uint32_t filled = ~(UINT32_MAX << (pixels * 4u));
 
-		color &= filled;
-		video_bitmap_write32(at, (video_bitmap_read32(at) & ~filled) | color);
+		video_bitmap_write32(at, (video_bitmap_read32(at) & ~filled) | (run & filled));
 	}
-	return color;
 }
 
 /* The dotted line that goes both across and down: dots pixels of an exact diagonal, else every other pixel of
@@ -672,9 +661,9 @@ static void draw_dotted_slope_8bpp(video_pixel at, uint32_t columns, uint32_t ro
 			video_bitmap_write8(at, color);
 		at += major_step;
 		fraction += slope;
-		if (fraction > 0xFFFFu)
+		if (fraction > SLOPE_FRACTION)
 			at += minor_step;
-		fraction &= 0xFFFFu;
+		fraction &= SLOPE_FRACTION;
 	}
 }
 
@@ -684,7 +673,7 @@ void draw_dotted_line_8bpp(int16_t from_x, int16_t from_y, int16_t to_x, int16_t
 {
 	/* the ends as clip_line_to_window takes them, sign extended */
 	uint32_t start_x = from_x, start_y = from_y, end_x = to_x, end_y = to_y;
-	uint32_t outcode = 0, end_outcode = 0, direction = 0, unclipped_y = 0;
+	uint32_t outcode = 0, end_outcode = 0, direction = 0;
 	int32_t dx = 0, dy = 0;
 	uint32_t columns = 0, rows = 0, dots = 0, i = 0;
 	video_pixel at = 0;
@@ -694,17 +683,19 @@ void draw_dotted_line_8bpp(int16_t from_x, int16_t from_y, int16_t to_x, int16_t
 	if ((outcode & end_outcode) != 0u)
 		return;
 	if ((outcode | end_outcode) != 0u)
-		clip_line_to_window(outcode, end_outcode, &start_x, &start_y, &end_x, &end_y, &unclipped_y);
-	dx = (int16_t)end_x - (int16_t)start_x;
-	dy = (int16_t)end_y - (int16_t)start_y;
+		clip_line_to_window(outcode, end_outcode, &start_x, &start_y, &end_x, &end_y);
+	dx = coordinate_of(end_x) - coordinate_of(start_x);
+	dy = coordinate_of(end_y) - coordinate_of(start_y);
 	columns = dx < 0 ? -dx : dx;
 	rows = dy < 0 ? -dy : dy;
 	if (dy == 0)
 	{
-		at = video_pixel_at(game->bitmap_address, start_x, (uint16_t)start_y);
+		const uint16_t row = start_y, length = columns + 1u;
+
+		at = video_pixel_at(game->bitmap_address, start_x, row);
 		if (dx < 0)
 			at -= columns;
-		dots = (uint16_t)(columns + 1u) >> 1;
+		dots = length >> 1;
 		if (dots == 0u)
 			dots = 1u;
 		for (i = 0; i < dots; i++)
@@ -716,21 +707,27 @@ void draw_dotted_line_8bpp(int16_t from_x, int16_t from_y, int16_t to_x, int16_t
 	}
 	if (dy < 0)
 		direction = LINE_UPWARDS;
-	dots = (uint16_t)(rows + 1u) >> 1;
+	const uint16_t height = rows + 1u;
+
+	dots = height >> 1;
 	if (dots == 0u)
 		dots = 1u;
 	if (dx == 0)
 	{
 		if (dy < 0)
 			start_y = end_y;
-		at = video_pixel_in(game->bitmap_address, (uint16_t)start_y * VIDEO_BITMAP_ROW, start_x);
+		const uint16_t top_row = start_y;
+
+		at = video_pixel_in(game->bitmap_address, top_row * VIDEO_BITMAP_ROW, start_x);
 		for (i = 0; i < dots; i++)
 			video_bitmap_write8(at + i * (VIDEO_BITMAP_ROW * 2u), color);
 		return;
 	}
 	if (dx < 0)
 		direction |= LINE_LEFTWARDS;
-	at = video_pixel_at(game->bitmap_address, start_x, (uint16_t)start_y);
+	const uint16_t first_row = start_y;
+
+	at = video_pixel_at(game->bitmap_address, start_x, first_row);
 	draw_dotted_slope_8bpp(at, columns, rows, dots, &line_direction_steps[direction], color);
 }
 
@@ -836,54 +833,51 @@ void draw_rect_outline(uint32_t left, uint32_t top, uint32_t right, uint32_t bot
 /* Fills the rectangle left, top to right, bottom with color on the bitmap layer, clipped to the drawing
    window (clip_rect_to_window, then fill_rect_unclipped); nothing when none of it is inside. The test
    mode's panels and bars. */
-uint16_t fill_rect(uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint16_t color)
+void fill_rect(uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint8_t color)
 {
 	if (clip_rect_to_window(&left, &top, &right, &bottom) != 0u)
-		color = fill_rect_unclipped(left, right, bottom, top, color);
-	return color;
+		fill_rect_unclipped(left, right, bottom, top, color);
 }
 
 /* The last pixels (1 to 3) of each of fill_rect_unclipped's rows at 4 bpp, from at down, in color's low four
    bits. */
-static uint16_t fill_rect_end_4bpp(video_pixel at, uint32_t pixels, uint32_t rows, uint16_t color)
+static void fill_rect_end_4bpp(video_pixel at, uint32_t pixels, uint32_t rows, uint8_t color)
 {
-	const uint16_t kept = 0xFFFFu << (pixels * 4u);
+	const uint16_t kept = UINT16_MAX << (pixels * 4u);
+	const uint16_t filled = (color & LOW_NIBBLE) * EVERY_NIBBLE_16 & ~kept;
 
-	color = (color & 0xFu) * 0x1111u & ~kept;
 	for (; rows != 0u; rows--)
 	{
-		video_bitmap_write16(at, (video_bitmap_read16(at) & kept) | color);
+		video_bitmap_write16(at, (video_bitmap_read16(at) & kept) | filled);
 		at += VIDEO_BITMAP_ROW_4BPP;
 	}
-	return color;
 }
 
 /* fill_rect_unclipped at 4 bpp for a rectangle two pixels wide. */
-static uint16_t fill_rect_pair_4bpp(video_pixel at, uint32_t left, uint32_t rows, uint16_t color)
+static void fill_rect_pair_4bpp(video_pixel at, uint32_t left, uint32_t rows, uint8_t color)
 {
+	const uint16_t middle_pixels = (color & LOW_NIBBLE) * MIDDLE_NIBBLES;
 	uint32_t row = 0;
 
 	if ((left & 1u) == 0u)
 	{
 		/* both pixels in one byte: one row more than the rectangle (a bug kept) */
-		color |= (color << 4) & 0xFFu;
-		draw_vertical_line_8bpp(at, color, rows, VIDEO_BITMAP_ROW_4BPP);
-		return color;
+		draw_vertical_line_8bpp(at, color_pair(color), rows, VIDEO_BITMAP_ROW_4BPP);
+		return;
 	}
-	color *= 0x110u;
 	for (row = 0; row < rows; row++)
 	{
-		video_bitmap_write16(at, (video_bitmap_read16(at) & 0xF00Fu) | color);
+		video_bitmap_write16(at, (video_bitmap_read16(at) & OUTER_NIBBLES) | middle_pixels);
 		at += VIDEO_BITMAP_ROW_4BPP;
 	}
-	return color;
 }
 
 /* fill_rect_unclipped at 4 bpp for a rectangle three or more pixels wide: the column before an even byte, the
    runs of four, then the rest (fill_rect_end_4bpp). */
-static uint16_t fill_rect_wide_4bpp(video_pixel at, uint32_t left, uint32_t width, uint32_t rows, uint16_t color)
+static void fill_rect_wide_4bpp(video_pixel at, uint32_t left, uint32_t width, uint32_t rows, uint8_t color)
 {
 	uint32_t pixels = width + 1u, row = 0, blocks = 0;
+	uint16_t block = 0;
 	video_pixel block_at = 0;
 
 	if ((left & 1u) != 0u)
@@ -894,40 +888,35 @@ static uint16_t fill_rect_wide_4bpp(video_pixel at, uint32_t left, uint32_t widt
 	}
 	if ((at & 1u) != 0u)
 	{
-		const uint8_t low_pixel = color;
-
-		/* the colour is left in the high four bits: the pixels after this column come out 0 (a bug kept) */
-		color = with_low_byte(color, color << 4);
 		for (row = 0; row < rows; row++)
-			video_bitmap_write8(at + row * VIDEO_BITMAP_ROW_4BPP, low_pixel | color);
+			video_bitmap_write8(at + row * VIDEO_BITMAP_ROW_4BPP, color_pair(color));
 		at++;
 		pixels -= 2u;
 	}
 	if (pixels >= 4u)
 	{
-		color *= 0x1111u;
+		block = (color & LOW_NIBBLE) * EVERY_NIBBLE_16;
 		block_at = at + rows * VIDEO_BITMAP_ROW_4BPP;
 		for (row = 0; row < rows; row++)
 		{
 			block_at -= VIDEO_BITMAP_ROW_4BPP;
 			for (blocks = pixels >> 2; blocks != 0u; blocks--)
 			{
-				video_bitmap_write16(block_at, color);
+				video_bitmap_write16(block_at, block);
 				block_at += 2u;
 			}
 		}
 		at = block_at;
 		pixels &= 3u;
 		if (pixels == 0u)
-			return color;
+			return;
 	}
-	return fill_rect_end_4bpp(at, pixels, rows, color);
+	fill_rect_end_4bpp(at, pixels, rows, color);
 }
 
-/* Fills left, top to right, bottom with color, unclipped (fill_rect, clear_bitmap_layer), and returns the
-   colour as the fill leaves it. At 4 bpp the rows of 4-pixel blocks go up from the bottom, each starting a row
+/* Fills left, top to right, bottom with color, unclipped (fill_rect, clear_bitmap_layer). At 4 bpp the rows of 4-pixel blocks go up from the bottom, each starting a row
    above where the last ended: they slant, and a full-width fill rewrites only the bottom row. */
-uint16_t fill_rect_unclipped(uint16_t left, uint16_t right, uint16_t bottom, uint16_t top, uint16_t color)
+void fill_rect_unclipped(uint16_t left, uint16_t right, uint16_t bottom, uint16_t top, uint8_t color)
 {
 	const uint32_t rows = bottom - top + 1;
 	const uint32_t width = right - left;
@@ -937,21 +926,20 @@ uint16_t fill_rect_unclipped(uint16_t left, uint16_t right, uint16_t bottom, uin
 	if (game->bitmap_8bpp != 0u)
 	{
 		at = video_pixel_in(game->bitmap_address, top * VIDEO_BITMAP_ROW, left);
-		color = (color & 0xFFu) * 0x01010101u;
 		for (row = 0; row < rows; row++)
 			fill_span_8bpp(video_pixel_below(at, row), width, color);
-		return color;
+		return;
 	}
-	color &= ~0xF0u;
 	if (bottom == top)
-		return fill_span_4bpp(right, left, top, color);
+	{
+		fill_span_4bpp(right, left, top, color);
+		return;
+	}
 	at = video_pixel_in(game->bitmap_address, top * VIDEO_BITMAP_ROW_4BPP, left >> 1);
 	if (right == left)
-	{
 		draw_vertical_line_4bpp(at, left, color, rows, VIDEO_BITMAP_ROW_4BPP);
-		return color;
-	}
-	if (width == 1u)
-		return fill_rect_pair_4bpp(at, left, rows, color);
-	return fill_rect_wide_4bpp(at, left, width, rows, color);
+	else if (width == 1u)
+		fill_rect_pair_4bpp(at, left, rows, color);
+	else
+		fill_rect_wide_4bpp(at, left, width, rows, color);
 }

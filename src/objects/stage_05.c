@@ -3,98 +3,127 @@
  *    Description: stage 5's objects: the exit door, the floor patch, the bubbles, the spiked press, the cage
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
  */
 #include "game.h"
 
-/* Stage list object of stage 5: the exit door, z 0; projected, then exit_door_wait_for_switch. */
+/* the colour sets of what this file draws */
+#define PALETTE_EXIT_DOOR_FRAME     0x91A0u
+#define PALETTE_EXIT_DOOR_PANEL     0x9140u
+#define PALETTE_FLOOR_PATCH         0xB0E0u
+#define PALETTE_BUBBLE_VOLCANIC     0xD000u
+#define PALETTE_BUBBLE_CAGE         0x9000u
+#define PALETTE_BUBBLE_TOWER        0x10B0u
+#define PALETTE_SPIKED_PRESS        0x9100u
+#define PALETTE_CAGE_BAR            0x90F0u
+
+/* bubble.variant: this one pops where it is; the others move a little at each pop */
+#define BUBBLE_VARIANT_STILL        6u
+
+/* the message box of each caged character */
+#define MESSAGE_SONIC_CAGED         15u
+#define MESSAGE_RAY_CAGED           26u
+#define MESSAGE_MIGHTY_CAGED        27u
+
+/* a lava bubble pops while it is this far along y from the column it came from, and sorts under everything */
+#define BUBBLE_REACH                176
+#define BUBBLE_UNDER_ALL            65520u
+/* how far a bubble moves from its place after a pop, either way */
+#define BUBBLE_JITTER               15u
+/* the frames the press waits after nobody was in play */
+#define PRESS_WAIT                  255u
+
+/* a bubble's animation speed is 1 and up to this much more */
+#define BUBBLE_SPEED_SPREAD         7u
+/* the frame of play at which the press sets off */
+#define PRESS_START_FRAME           200
+/* what a cage bar's health is put back to every frame */
+#define CAGE_BAR_HEALTH             5
+/* The cage stage's exit door, on the ground: the frame first, waiting for the stage's switch. */
 void exit_door_start(void)
 {
-	current_object->sprite_frame = 0x7348u;
-	current_object->sprite_palette = 0x91A0u;
-	current_object->sprite_flags = 0x1000u | SPRITE_ANCHOR_FEET;
+	current_object->sprite_frame = PICTURE_STAGE_05_EXIT_DOOR_DOOR_FRAME;
+	current_object->sprite_palette = PALETTE_EXIT_DOOR_FRAME;
+	current_object->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_ANCHOR_FEET;
 	current_object->sprite_offset_x = 0;
 	current_object->sprite_offset_y = 0;
 	current_object->flags = 0u;
 	current_object->handler = exit_door_wait_for_switch;
 	current_object->z = 0;
-	project_object();
+	project_object(current_object);
 }
 
-/* exit_door_show until stage_05_switch_step is 2; then it takes the open door's picture, moved to its
-   other place and projected, with exit_door_show from then on. */
+/* The door frame, until the stage's switch builds the other view; then it takes the door panel's picture,
+   moved to its other place, and is only shown from then on. */
 void exit_door_wait_for_switch(void)
 {
-	if (game->stage_05_switch_step != 2)
+	if (game->stage_05_switch_step != SWITCH_BUILD)
 	{
 		exit_door_show();
 		return;
 	}
-	current_object->sprite_frame = 0x71A0u;
-	current_object->sprite_palette = 0x9140u;
-	current_object->x = 0x1E20000;
-	current_object->y = 0x154C0000;
+	current_object->sprite_frame = PICTURE_STAGE_05_EXIT_DOOR_DOOR_PANEL;
+	current_object->sprite_palette = PALETTE_EXIT_DOOR_PANEL;
+	current_object->x = FIXED(482);
+	current_object->y = FIXED(5452);
 	current_object->handler = exit_door_show;
-	project_object();
+	project_object(current_object);
 }
 
-/* Drawn (queue_sprite) until its screen_y reaches 304, then removed. */
+/* The exit door is drawn until it is below the screen, then removed. */
 void exit_door_show(void)
 {
-	update_screen_position();
+	update_screen_position(current_object);
 	if (current_object->screen_y < 304)
 	{
-		queue_sprite();
+		queue_sprite(current_object);
 		return;
 	}
 	delete_current_object();
 }
 
-/* Stage list object of stage 5: a patch of stone floor tiles, z 0; projected, then
-   stage_05_floor_patch_show. */
+/* A patch of stone floor tiles of the cage stage, on the ground. */
 void stage_05_floor_patch_start(void)
 {
-	current_object->sprite_frame = 0x7050u;
-	current_object->sprite_palette = 0xB0E0u;
-	current_object->sprite_flags = 0x1008u;
+	current_object->sprite_frame = PICTURE_STAGE_05_FLOOR_PATCH_TILES;
+	current_object->sprite_palette = PALETTE_FLOOR_PATCH;
+	current_object->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_FROM_TOP;
 	current_object->sprite_offset_x = 0;
 	current_object->sprite_offset_y = 0;
 	current_object->flags = 0u;
 	current_object->handler = stage_05_floor_patch_show;
 	current_object->z = 0;
-	project_object();
+	project_object(current_object);
 }
 
-/* Drawn (queue_sprite) while stage is 5, else removed. */
+/* The floor patch is drawn while the stage is the cage's, else removed. */
 void stage_05_floor_patch_show(void)
 {
-	update_screen_position();
-	if (game->stage == 5u)
+	update_screen_position(current_object);
+	if (game->stage == STAGE_CAGE)
 	{
-		queue_sprite();
+		queue_sprite(current_object);
 		return;
 	}
 	delete_current_object();
 }
 
-/* Stage list object (stages 5, 8, 11, 12): a bubble that swells and pops (bubble_animation, speed 4),
-   z from bubble_heights[sprite_frame] (its variant), base_x/base_y its position, its palette by stage;
-   projected, then bubble_update. */
+/* Stage list object of the cage, the vault and both tower stages: a bubble that swells and pops. The record's
+   sprite_frame is its variant, which gives its height; its palette goes by the stage. */
 void bubble_start(void)
 {
-	current_object->z_int = bubble_heights[current_object->sprite_frame];
-	current_object->z_fraction = 0u;
+	current_object->z = FIXED(bubble_heights[current_object->sprite_frame]);
 	current_object->bubble.variant = current_object->sprite_frame;
 	current_object->bubble.pop_base_x = current_object->x_int;
 	current_object->bubble.pop_base_y = current_object->y_int;
-	current_object->sprite_flags = 0x1000u | SPRITE_ANCHOR_FEET;
-	if (game->stage == 8u)
-		current_object->sprite_palette = 0xD000u;
+	current_object->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_ANCHOR_FEET;
+	if (game->stage == STAGE_VOLCANIC_VAULT)
+		current_object->sprite_palette = PALETTE_BUBBLE_VOLCANIC;
 	else
-		current_object->sprite_palette = game->stage == 5u ? 0x9000u : 0x10B0u;
+		current_object->sprite_palette = game->stage == STAGE_CAGE ? PALETTE_BUBBLE_CAGE : PALETTE_BUBBLE_TOWER;
 	current_object->sprite_offset_x = 0;
 	current_object->sprite_offset_y = 0;
 	current_object->flags = 0u;
@@ -103,14 +132,13 @@ void bubble_start(void)
 	current_object->animation = bubble_animation;
 	current_object->animation_timer = 0;
 	current_object->animation_speed = 4;
-	project_object();
+	project_object(current_object);
 }
 
-/* In stages 5, 8, 11 and 12, unless the game is at YOU FAILED: draw_depth = screen_y, then bubble_pop;
-   anywhere else removed. */
+/* A bubble of those stages, drawn by its screen y; removed in any other stage or at YOU FAILED. */
 void bubble_update(void)
 {
-	if ((game->stage == 12u || game->stage == 8u || game->stage == 11u || game->stage == 5u) && game->current_game_mode != GAME_MODE_YOU_FAILED)
+	if ((game->stage == STAGE_EGGMANS_TOWER_2 || game->stage == STAGE_VOLCANIC_VAULT || game->stage == STAGE_EGGMANS_TOWER_1 || game->stage == STAGE_CAGE) && game->running_game_mode != GAME_MODE_YOU_FAILED)
 	{
 		current_object->bubble.draw_depth = current_object->screen_y;
 		bubble_pop();
@@ -119,61 +147,59 @@ void bubble_update(void)
 	delete_current_object();
 }
 
-/* A lava column turned bubble (lava_column_become_bubble): bubble_pop under everything while its y_int
-   is greater than its parent's y_int + 176; removed once it is not. */
+/* A lava column turned bubble (lava_column_become_bubble): it pops under everything while it is far enough
+   along y from its parent, and is removed once it is not. */
 void bubble_near_parent_update(void)
 {
-	if ((int16_t)(current_object->parent->y_int + 176) < current_object->y_int)
+	if (current_object->parent->y_int + BUBBLE_REACH < current_object->y_int)
 	{
-		current_object->bubble.draw_depth = 0xFFF0u;
+		current_object->bubble.draw_depth = BUBBLE_UNDER_ALL;
 		bubble_pop();
 		return;
 	}
 	delete_current_object();
 }
 
-/* Removed when map_screen_active is set or it has left the screen; otherwise animated and drawn at its
-   draw_depth. Each time its animation wraps (a pop) it takes a new animation speed 1-8: variant 6 at
-   random; the others first move to base_x and base_y plus one random offset (-15 to 15) on both, the
-   speed from the new x_int's low bits. */
+/* Animates and draws a bubble; removed with the map screen up or off the screen. After each pop it takes a
+   new animation speed: the still variant at random; the others first move a little from their base place,
+   by the same random offset on x and y, and take the speed from the new x. */
 void bubble_pop(void)
 {
-	if (game->map_screen_active != 0u || check_left_screen())
+	if (game->map_screen_active || check_left_screen(current_object))
 	{
 		delete_current_object();
 		return;
 	}
-	update_screen_position();
-	if (animate().wrapped)
+	update_screen_position(current_object);
+	if (animate(current_object).wrapped)
 	{
 		const uint32_t random_value = next_random();
 
-		if (current_object->bubble.variant == 6u)
-			current_object->animation_speed = (random_value & 7u) + 1u;
+		if (current_object->bubble.variant == BUBBLE_VARIANT_STILL)
+			current_object->animation_speed = (random_value & BUBBLE_SPEED_SPREAD) + 1u;
 		else
 		{
-			int16_t jitter = random_value & 0xFu;
+			int16_t jitter = random_value & BUBBLE_JITTER;
 
-			if ((int32_t)random_value < 0)
+			if (random_value > INT32_MAX)
 				jitter = -jitter;
-			const uint16_t x = jitter + current_object->bubble.pop_base_x;
-			current_object->x_int = x;
+			const uint16_t pop_x = jitter + current_object->bubble.pop_base_x;
+			current_object->x_int = pop_x;
 			current_object->y_int = jitter + current_object->bubble.pop_base_y;
-			project_object();
-			current_object->animation_speed = (x & 7u) + 1u;
+			project_object(current_object);
+			current_object->animation_speed = (pop_x & BUBBLE_SPEED_SPREAD) + 1u;
 		}
 	}
-	queue_sprite_at_depth(current_object->bubble.draw_depth);
+	queue_sprite_at_depth(current_object, current_object->bubble.draw_depth);
 }
 
-/* Stage list object of stage 5: the spiked press, on its floor; it becomes spiked_press_object, stops the
-   scroll, freezes the players and spawns Eggman's booth (spawn_eggman_booth); then
-   spiked_press_update. */
+/* Stage list object of the cage stage: the spiked press, on its floor. It stops the scroll, freezes the
+   players and brings in Eggman's booth. */
 void spiked_press_start(void)
 {
-	current_object->sprite_flags = 0x1104u;
-	current_object->sprite_frame = 0x7070u;
-	current_object->sprite_palette = 0x9100u;
+	current_object->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_OPAQUE | SPRITE_FROM_BOTTOM;
+	current_object->sprite_frame = PICTURE_STAGE_05_SPIKED_PRESS_PRESS;
+	current_object->sprite_palette = PALETTE_SPIKED_PRESS;
 	current_object->sprite_offset_x = 56;
 	current_object->sprite_offset_y = 0;
 	current_object->kind = CONTACT_HEAVY;
@@ -186,68 +212,68 @@ void spiked_press_start(void)
 	current_object->spiked_press.sound_timer = 0;
 	current_object->spiked_press.frame_count = 0;
 	current_object->spiked_press.stopped_frames = 0;
-	current_object->spiked_press.holding_back = 0u;
+	current_object->spiked_press.holding_back = false;
 	current_object->handler = spiked_press_update;
 	current_object->speed_x = 0;
-	current_object->speed_y = 0x2000;
-	current_object->direction = 0x200u;
-	find_floor();
+	current_object->speed_y = FIXED(1) / 8;
+	current_object->direction = DIRECTION_PLUS_Y;
+	find_floor(current_object);
 	current_object->z = current_object->floor_z;
 	game->spiked_press_object = current_object;
 	game->scroll_mode = SCROLL_STOPPED;
-	game->players_frozen = 0xFFu;
+	game->players_frozen = true;
 	spawn_eggman_booth();
 }
 
 /* what the caged character calls out, by character */
 static const enum sound_id caged_voices[] = { SOUND_SONIC_CAGED, SOUND_RAY_CAGED, SOUND_MIGHTY_CAGED };
 
-/* The caged character is the one the first player in play plays: its cry for help in a message box. With
-   no player in play the original reads past the third player's block. */
+/* The caged character is the one the first player in play plays (the third's with none in play): its cry for
+   help in a message box. */
 static void spiked_press_ask_for_help(void)
 {
 	uint16_t player = 0;
 
-	while (player < 3u && game->player_statuses[player] != STATUS_PLAYING)
+	while (player < 2u && game->player_statuses[player] != STATUS_PLAYING)
 		player++;
 	game->caged_character = game->players[player].object->kind;
-	spawn_message_box(160u, 64u, game->caged_character == CHARACTER_SONIC ? 15u : game->caged_character == CHARACTER_RAY ? 26u : 27u, 120u);
+	spawn_message_box(160u, 64u, game->caged_character == CHARACTER_SONIC ? MESSAGE_SONIC_CAGED : game->caged_character == CHARACTER_RAY ? MESSAGE_RAY_CAGED : MESSAGE_MIGHTY_CAGED, 120u);
 	play_sound(SOUND_VOICE_34);
 }
 
-/* Counts the frames of play: at 20 the caged character's message and at 80 their voice, at 200 the
-   "BREAK!!" sign and arrow and the players unfrozen, at 360 sign 3. From 200 on it
-   creeps along y (a sound every 60 frames), waiting 256 frames when no one is in play or one drops in, to
-   y 976, where the scroll goes on at speed 5. */
+/* The press counts the frames of play: first the caged character asks for help, in a message and then
+   aloud; then the "BREAK!!" sign and arrow come up and the players are freed, and later a third sign. From
+   the signs on it creeps along y, crumbling aloud, and waits a while when no one is in play or one drops in.
+   At the end of its way it stops and the scroll goes on. */
 void spiked_press_update(void)
 {
-	if (game->current_game_mode == GAME_MODE_PLAY || game->current_game_mode == GAME_MODE_STAGE_05_SWITCH)
+	if (game->running_game_mode == GAME_MODE_PLAY || game->running_game_mode == GAME_MODE_STAGE_05_SWITCH)
 		current_object->spiked_press.frame_count++;
-	if (current_object->spiked_press.frame_count >= 200 && current_object->spiked_press.holding_back == 0u)
+	if (current_object->spiked_press.frame_count >= PRESS_START_FRAME && !current_object->spiked_press.holding_back)
 	{
-		if (game->no_player_in_play != 0u || game->player_dropping_in != 0u)
+		if (game->no_player_in_play || game->player_dropping_in)
 		{
-			current_object->spiked_press.holding_back = 0xFFu;
-			current_object->spiked_press.hold_timer = 0xFFu;
+			current_object->spiked_press.holding_back = true;
+			current_object->spiked_press.hold_timer = PRESS_WAIT;
 		}
 		else
 			current_object->y += current_object->speed_y;
 	}
-	if (current_object->spiked_press.holding_back != 0u)
+	if (current_object->spiked_press.holding_back)
 	{
-		if (game->current_game_mode != GAME_MODE_PLAY && game->current_game_mode != GAME_MODE_STAGE_05_SWITCH)
-			current_object->spiked_press.hold_timer = 0xFFu;
+		if (game->running_game_mode != GAME_MODE_PLAY && game->running_game_mode != GAME_MODE_STAGE_05_SWITCH)
+			current_object->spiked_press.hold_timer = PRESS_WAIT;
 		if (current_object->spiked_press.hold_timer-- == 0u)
-			current_object->spiked_press.holding_back = 0u;
+			current_object->spiked_press.holding_back = false;
 	}
-	if (current_object->spiked_press.frame_count == 200)
+	if (current_object->spiked_press.frame_count == PRESS_START_FRAME)
 	{
-		spawn_listed_sign((uint16_t)-499, 992u, 1u, (uint16_t)-80);
-		spawn_listed_sign((uint16_t)-499, 992u, 2u, (uint16_t)-62);
-		game->players_frozen = 0u;
+		spawn_listed_sign(-499, 992u, 1u, -80);
+		spawn_listed_sign(-499, 992u, 2u, -62);
+		game->players_frozen = false;
 	}
 	if (current_object->spiked_press.frame_count == 360)
-		spawn_listed_sign((uint16_t)-400, 1152u, 3u, (uint16_t)-80);
+		spawn_listed_sign(-400, 1152u, 3u, -80);
 	if (current_object->spiked_press.frame_count == 20)
 		spiked_press_ask_for_help();
 	if (current_object->spiked_press.frame_count == 80)
@@ -259,12 +285,12 @@ void spiked_press_update(void)
 		game->scroll_mode = SCROLL_AT_SPEED;
 		game->scroll_speed = 5u;
 	}
-	if (game->stage != 5u)
+	if (game->stage != STAGE_CAGE)
 	{
 		delete_current_object();
 		return;
 	}
-	if (current_object->speed_y_fraction != 0u && current_object->spiked_press.frame_count >= 200 && current_object->spiked_press.holding_back == 0u)
+	if (current_object->speed_y != 0 && current_object->spiked_press.frame_count >= PRESS_START_FRAME && !current_object->spiked_press.holding_back)
 	{
 		if (current_object->spiked_press.sound_timer-- <= 1)
 		{
@@ -272,14 +298,14 @@ void spiked_press_update(void)
 			play_sound(SOUND_CRUMBLE);
 		}
 	}
-	current_object->health = 127;
-	project_object();
-	add_to_touchable_list();
-	queue_sprite_at_depth(current_object->screen_y - 80);
+	current_object->health = HEALTH_UNBREAKABLE;
+	project_object(current_object);
+	add_to_touchable_list(current_object);
+	queue_sprite_at_depth(current_object, current_object->screen_y - 80);
 }
 
-/* Stage list object of stage 5: once ten objects are free, ten bars 24 apart in x from its position
-   (cage_bar_animation, handler cage_bar_start), cage_bar_hit cleared; then removes itself. */
+/* Once enough objects are free, puts the cage's bars in a row along x from its place, none of them hit;
+   then goes. */
 void cage_start(void)
 {
 	struct object *bar = NULL;
@@ -289,13 +315,13 @@ void cage_start(void)
 		return;
 	game->cage_bar_x = current_object->x_int;
 	game->cage_bar_y = current_object->y_int;
-	game->cage_bar_hit = 0u;
+	game->cage_bar_hit = false;
 	for (; game->cage_bars_left > 0; game->cage_bars_left--)
 	{
 		bar = object_or_held(allocate_object(), bar);
-		bar->sprite_flags = 0x1006u;
-		bar->sprite_frame = 0x7058u;
-		bar->sprite_palette = 0x90F0u;
+		bar->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_FROM_BOTTOM | SPRITE_FROM_LEFT;
+		bar->sprite_frame = PICTURE_STAGE_05_CAGE_BAR_BREAK;
+		bar->sprite_palette = PALETTE_CAGE_BAR;
 		bar->sprite_offset_x = -8;
 		bar->sprite_offset_y = 8;
 		bar->kind = CONTACT_SOLID_STURDY;
@@ -308,12 +334,10 @@ void cage_start(void)
 		bar->animation = cage_bar_animation;
 		bar->animation_frame = 0u;
 		bar->animation_timer = -1;
-		bar->health = 5;
+		bar->health = CAGE_BAR_HEALTH;
 		bar->handler = cage_bar_start;
-		bar->x_int = game->cage_bar_x;
-		bar->x_fraction = 0u;
-		bar->y_int = game->cage_bar_y;
-		bar->y_fraction = 0u;
+		bar->x = FIXED(game->cage_bar_x);
+		bar->y = FIXED(game->cage_bar_y);
 		bar->z = 0;
 		game->cage_bar_x += 24u;
 	}
@@ -323,7 +347,7 @@ void cage_start(void)
 /* Projects the bar, then cage_bar_update from this frame on. */
 void cage_bar_start(void)
 {
-	project_object();
+	project_object(current_object);
 	current_object->handler = cage_bar_update;
 	cage_bar_update();
 }
@@ -331,20 +355,19 @@ void cage_bar_start(void)
 /* The broken bar's step of cage_bar_animation */
 #define CAGE_BAR_BROKEN 2u
 
-/* A broken bar's animation_frame is 0xFF. */
+/* A broken bar is past its animation: animation_frame is FRAME_NONE. */
 static bool cage_bar_is_broken(const struct object *bar)
 {
-	return (int8_t)bar->animation_frame < 0;
+	return bar->animation_frame == FRAME_NONE;
 }
 
-/* A bar of the stage 5 cage, kept at health 5. Once the spiked press has counted 200 frames, a hit by an
-   attacking player bends it (the next frame of cage_bar_animation, cage_bar_hit set, the hit sound) and
-   the next breaks it: 8 frames later the broken frame 1 pixel right, no longer touchable. Removed outside
-   stage 5 or off screen. */
+/* A bar of the cage. Once the press is on its way, a hit by an attacking player bends it, and the next
+   breaks it: shortly after it shows broken, a pixel to the right, and is no longer touchable. Removed off
+   screen or outside the cage stage. */
 void cage_bar_update(void)
 {
-	current_object->health = 5;
-	if (game->spiked_press_object->spiked_press.frame_count >= 200 && !cage_bar_is_broken(current_object) && (current_object->flags & FLAG_TOUCHED) != 0u && (current_object->flags & FLAG_ATTACKING) != 0u)
+	current_object->health = CAGE_BAR_HEALTH;
+	if (game->spiked_press_object->spiked_press.frame_count >= PRESS_START_FRAME && !cage_bar_is_broken(current_object) && (current_object->flags & FLAG_TOUCHED) != 0u && (current_object->flags & FLAG_ATTACKING) != 0u)
 	{
 		const struct frame_animation *bend = current_object->animation;
 
@@ -353,12 +376,12 @@ void cage_bar_update(void)
 		{
 			current_object->sprite_frame = bend->frames[current_object->animation_frame];
 			current_object->health = 1;
-			game->cage_bar_hit = 0xFFu;
+			game->cage_bar_hit = true;
 		}
 		else
 		{
 			current_object->animation_timer = 8;
-			current_object->animation_frame = 0xFFu;
+			current_object->animation_frame = FRAME_NONE;
 		}
 		play_sound(SOUND_HIT);
 	}
@@ -370,13 +393,13 @@ void cage_bar_update(void)
 			current_object->projected_x++;
 		}
 	}
-	update_screen_position();
-	if (game->stage != 5u || check_left_screen())
+	update_screen_position(current_object);
+	if (game->stage != STAGE_CAGE || check_left_screen(current_object))
 	{
 		delete_current_object();
 		return;
 	}
 	if (!cage_bar_is_broken(current_object))
-		add_to_touchable_list();
-	queue_sprite_at_depth(current_object->screen_y - 8);
+		add_to_touchable_list(current_object);
+	queue_sprite_at_depth(current_object, current_object->screen_y - 8);
 }

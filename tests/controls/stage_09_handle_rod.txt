@@ -63,5 +63,4 @@
 7320  press button1
 7365  press button1
 7400  set objects[41].row_projected_x = 0xFFFF
-+0    set objects[41].group_member.last_mark = 0xFF
 8000  end

@@ -4,7 +4,7 @@ Name:        extract_assets.py
 Description: extracts the game's assets from the user's own ROM, driven by assets.json (as in n64decomp/sm64)
 Version:     0.1.0
 Created:     11-10-2026
-Modified:    20-10-2026
+Modified:    28-12-2026
 Author:      Sebastian Toyos
 
 Usage:
@@ -14,6 +14,7 @@ Usage:
   python extract_assets.py --check [rom]          build back what can go into the ROM and compare the bytes
 """
 import json
+import re
 import shutil
 import sys
 from collections import Counter
@@ -196,44 +197,123 @@ SHEET_SLOTS_4 = asset_formats.SHEET_SLOTS
 
 
 TILE_SLOTS = 16    # palettes a tile sheet's PNG holds: 16 of 16 colors
+TILE_SHEET_COLUMNS = 32
+TILE_SHEET_LINE = re.compile(r"([0-9A-F]{4})\s+sheet\s+([a-z0-9_]+(?:/[a-z0-9_]+)*)\s*(?:#\s*(.*?))?\s*$")
+
+TILE_SHEET_NOTES = [
+    "Each tile is 16x16 pixels at x, y of the sheet; 'tile' is its number in the tile ROM (128 bytes a tile), where "
+    "it goes back. A stretch of tile numbers (tile_sheets.txt) starts a row, each tile at the column of its number "
+    "in 32.",
+    "Each tile's palette: where its colors are in the program ROM ('palette_from': 'drawn' in the scenarios, or "
+    "'nearby': a tile no scenario shows, given its neighbour's), and the slot of the sheet's 16 palettes it is drawn "
+    "with (null: not among them, drawn with the first). Index & 15 of a pixel is the pen; pen 0 is transparent."]
 
 
-def extract_tile_sheet(asset, data, program, path, columns):
-    """A sheet of 16x16 tiles as an 8-bit indexed PNG in color: the 16 palettes its tiles are shown with
-    the most (tile_palettes.json), 16 colors each, a tile's pixels at its palette's slot * 16 + pen (pen 0
-    see-through), so that index & 15 is the pen; and NAME.json beside it, each tile's palette."""
-    first = asset["offset"] // asset_formats.TILE_BYTES
+def load_tile_sheets(path, count):
+    """The sheets the map at 'path' (tile_sheets.txt) makes of the 'count' tiles:
+    {sheet path: {"description", "stretches": [(first tile, tiles)]}}. A 'TILE sheet PATH' line gives the tiles
+    from TILE up to the next such line to PATH; the comment of a sheet's first line is its description."""
+    marks = []
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = TILE_SHEET_LINE.match(line)
+        if not match:
+            raise SystemExit(f"{Path(path).name}:{number}: not a 'TILE sheet PATH' line")
+        marks.append((int(match.group(1), 16), match.group(2), match.group(3) or ""))
+    firsts = [first for first, _, _ in marks]
+    if not firsts or firsts[0] != 0 or firsts != sorted(set(firsts)) or firsts[-1] >= count:
+        raise SystemExit(f"{Path(path).name}: the lines go from tile 0000 up, each past the one before, "
+                         f"all under {count:04X}")
+    sheets = {}
+    for (first, name, description), after in zip(marks, firsts[1:] + [count]):
+        sheet = sheets.setdefault(name, {"description": description, "stretches": []})
+        sheet["stretches"].append((first, after - first))
+    return sheets
+
+
+def tile_sheet_layout(stretches):
+    """Where each tile of a sheet's stretches goes: ({tile: (x, y)}, width, height), in pixels."""
+    size = asset_formats.TILE_SIZE
+    placed, row = {}, 0
+    for first, count in stretches:
+        column = first % TILE_SHEET_COLUMNS
+        for index in range(count):
+            at = column + index
+            placed[first + index] = (at % TILE_SHEET_COLUMNS * size, (row + at // TILE_SHEET_COLUMNS) * size)
+        row += (column + count + TILE_SHEET_COLUMNS - 1) // TILE_SHEET_COLUMNS
+    return placed, TILE_SHEET_COLUMNS * size, row * size
+
+
+def extract_tile_sheets(asset, data, program, path):
+    """The tile ROM as sheets by theme (tile_sheets.txt): each an 8-bit indexed PNG in color with the 16
+    palettes its tiles are shown with the most (tile_palettes.json), 16 colors each, a tile's pixels at its
+    palette's slot * 16 + pen (pen 0 see-through), so that index & 15 is the pen; and NAME.json beside it,
+    where each tile is and its palette."""
+    size = asset_formats.TILE_SIZE
     count = len(data) // asset_formats.TILE_BYTES
     known = json.loads((ROOT / asset["palettes"]).read_text(encoding="ascii"))
     palettes = {int(tile, 16): (int(offset, 0), source)
                 for source in ("drawn", "nearby") for tile, offset in known[source].items()}
-    used = Counter(palettes[first + tile][0] for tile in range(count) if first + tile in palettes)
-    slots = [offset for offset, _ in used.most_common(TILE_SLOTS)]
-    colors = []
-    for offset in slots:
-        colors += sprite_palette_colors(program, offset, 16)
-    colors += [(level * 17,) * 3 for level in range(16)] * (TILE_SLOTS - len(slots))
-    rows = asset_formats.tile_sheet_pens(data, columns)
-    listing = []
-    for tile in range(count):
-        offset, source = palettes.get(first + tile, (None, "none"))
-        slot = slots.index(offset) if offset in slots else None
-        top = (tile // columns) * asset_formats.TILE_SIZE
-        left = (tile % columns) * asset_formats.TILE_SIZE
-        if slot:    # (slot 0: the pens are the indices already)
-            for y in range(top, top + asset_formats.TILE_SIZE):
-                rows[y][left:left + asset_formats.TILE_SIZE] = [slot * 16 + pen for pen in rows[y][left:left + asset_formats.TILE_SIZE]]
-        listing.append({"tile": f"{first + tile:04X}", "palette": f"0x{offset:06X}" if offset is not None else None,
-                        "palette_from": source, "slot": slot})
-    alphas = [0 if index % 16 == 0 else 255 for index in range(TILE_SLOTS * 16)]
-    asset_formats.write_png_indexed(path, rows, colors, 8, alphas=alphas)
-    path.with_suffix(".json").write_text(json.dumps({
-        "notes": ["Each tile's palette: where its colors are in the program ROM ('palette_from': 'drawn' in the "
-                  "scenarios, or 'nearby': a tile no scenario shows, given its neighbour's), and the slot of the "
-                  "sheet's 16 palettes it is drawn with (null: not among them, drawn with the first). Index & 15 "
-                  "of a pixel is the pen."],
-        "tiles": listing}, indent=1) + "\n", encoding="ascii")
-    return 2
+    files = 0
+    for name, sheet in load_tile_sheets(ROOT / asset["sheets"], count).items():
+        placed, width, height = tile_sheet_layout(sheet["stretches"])
+        pens = {tile: asset_formats.tile_sheet_pens(
+            data[tile * asset_formats.TILE_BYTES:(tile + 1) * asset_formats.TILE_BYTES], 1) for tile in placed}
+        # the tiles with something to see choose the palettes first: a blank one takes a slot only if one is left
+        seen = Counter(palettes[tile][0] for tile in placed if tile in palettes and any(map(any, pens[tile])))
+        blank = Counter(palettes[tile][0] for tile in placed if tile in palettes)
+        slots = list(dict.fromkeys([offset for offset, _ in seen.most_common()]
+                                   + [offset for offset, _ in blank.most_common()]))[:TILE_SLOTS]
+        colors = []
+        for offset in slots:
+            colors += sprite_palette_colors(program, offset, 16)
+        colors += [(level * 17,) * 3 for level in range(16)] * (TILE_SLOTS - len(slots))
+        rows = [[0] * width for _ in range(height)]
+        listing = []
+        for tile, (x, y) in placed.items():
+            offset, source = palettes.get(tile, (None, "none"))
+            slot = slots.index(offset) if offset in slots else None
+            for line, row in enumerate(pens[tile]):
+                rows[y + line][x:x + size] = [(slot or 0) * 16 + pen for pen in row]
+            listing.append({"tile": f"{tile:04X}", "x": x, "y": y,
+                            "palette": f"0x{offset:06X}" if offset is not None else None,
+                            "palette_from": source, "slot": slot})
+        target = path / f"{name}.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        alphas = [0 if index % 16 == 0 else 255 for index in range(TILE_SLOTS * 16)]
+        asset_formats.write_png_indexed(target, rows, colors, 8, alphas=alphas)
+        target.with_suffix(".json").write_text(json.dumps({
+            "sheet": name, "description": sheet["description"], "notes": TILE_SHEET_NOTES,
+            "stretches": [{"tile": f"{first:04X}", "tiles": tiles} for first, tiles in sheet["stretches"]],
+            "tiles": listing}, indent=1) + "\n", encoding="ascii")
+        files += 2
+    return files
+
+
+def tile_sheet_stretches(folder):
+    """The sheets extract_tile_sheets wrote to 'folder', back as the tile ROM has them:
+    (sheet, index of the stretch in it, its first tile, its bytes), stretch by stretch."""
+    size = asset_formats.TILE_SIZE
+    for described in sorted(folder.rglob("*.json")):
+        sheet = json.loads(described.read_text(encoding="ascii"))
+        rows, _ = asset_formats.read_png_indexed(described.with_suffix(".png"))
+        where = {int(tile["tile"], 16): (tile["x"], tile["y"]) for tile in sheet["tiles"]}
+        for index, stretch in enumerate(sheet["stretches"]):
+            first = int(stretch["tile"], 16)
+            data = bytearray()
+            for tile in range(first, first + stretch["tiles"]):
+                x, y = where[tile]
+                data += asset_formats.tiles_from_sheet([row[x:x + size] for row in rows[y:y + size]], 1, 1)
+            yield sheet["sheet"], index, first, bytes(data)
+
+
+def build_tile_rom(folder, size):
+    """The tile ROM image ('size' bytes) from its sheets."""
+    image = bytearray(size)
+    for _, _, first, data in tile_sheet_stretches(folder):
+        image[first * asset_formats.TILE_BYTES:first * asset_formats.TILE_BYTES + len(data)] = data
+    return bytes(image)
 
 
 def extract_samples(asset, data, sound, path):
@@ -274,21 +354,6 @@ def build_samples(asset):
     return bytes(out)
 
 
-def read_as_data(asset):
-    """[(start, end, name)] of the code the game also reads as data (the asset's 'read_as_data'): pieces of
-    their own, so the assets hold them though the C replaces the code."""
-    return [(int(read["address"], 0), int(read["address"], 0) + read["size"], read["name"])
-            for read in asset.get("read_as_data", [])]
-
-
-def without(spans, holes):
-    """The (start, end) spans less the (start, end, name) holes."""
-    for low, high, _ in holes:
-        spans = [part for start, end in spans for part in ((start, min(end, low)), (max(start, high), end))
-                 if part[0] < part[1]]
-    return spans
-
-
 def extract(asset, data, region_of):
     path = ROOT / asset["path"]
     kind = asset["type"]
@@ -296,9 +361,8 @@ def extract(asset, data, region_of):
         return extract_sprites(asset, data, region_of("program"), path)
     if kind == "program_data":
         start, end = asset["offset"], asset["offset"] + asset["size"]
-        reads = read_as_data(asset)
-        places = data_formats.pieces(ROOT / "symbols.txt", start, end) + [(low, name) for low, _, name in reads]
-        code = without(data_formats.v60_code(region_of("program"), ROOT / "symbols.txt", start, end), reads)
+        places = data_formats.pieces(ROOT / "symbols.txt", start, end)
+        code = data_formats.v60_code(region_of("program"), ROOT / "symbols.txt", start, end)
         # the chips' mirrors are no data of their own: kept, as the code is
         mirrors = [tuple(int(value, 0) for value in pair) for pair in asset.get("mirrors", [])]
         return data_formats.export(data, start, places, ROOT / asset["formats"], path, sorted(code + mirrors))
@@ -311,14 +375,8 @@ def extract(asset, data, region_of):
         return fm_samples.extract(path, region_of("sound"), ROOT / asset["designs"])
     if kind == "pcm_samples":
         return extract_samples(asset, data, region_of("sound"), path)
-    if kind == "tiles_16x16x4":
-        path.parent.mkdir(parents=True, exist_ok=True)
-        columns = asset["columns"]
-        if "palettes" not in asset:
-            asset_formats.write_png_4bpp(path, columns * asset_formats.TILE_SIZE,
-                                         asset_formats.tile_sheet_rows(data, columns))
-            return 1
-        return extract_tile_sheet(asset, data, region_of("program"), path, columns)
+    if kind == "tile_sheets":
+        return extract_tile_sheets(asset, data, region_of("program"), path)
     raise SystemExit(f"assets.json: unknown type '{kind}' for {asset['path']}")
 
 
@@ -358,9 +416,7 @@ REBUILDERS = {
     "program_data": lambda asset, original: data_formats.build(ROOT / asset["path"], asset["size"], original),
     "sound_data": lambda asset, original: data_formats.build(ROOT / asset["path"], asset["size"], original),
     "pcm_samples": lambda asset, original: build_samples(asset),
-    "tiles_16x16x4": lambda asset, original: asset_formats.tiles_from_sheet(
-        asset_formats.read_png_indexed(ROOT / asset["path"])[0], asset["columns"],
-        asset["size"] // asset_formats.TILE_BYTES),
+    "tile_sheets": lambda asset, original: build_tile_rom(ROOT / asset["path"], asset["size"]),
 }
 
 

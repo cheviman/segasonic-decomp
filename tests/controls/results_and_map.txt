@@ -81,8 +81,7 @@
 +0    set players[1].stage_rings = 0x3C
 +0    set players[2].stage_rings = 0xA
 # 10100: rings 60, 60, 10
-11060 set objects[116].flags_low_byte = 0x1     # stage A's map: the Eggman's hands, field 30 = 1
-+0    set objects[116].flags = 0x1
+11060 set objects[116].flags = 0x1     # stage A's map: the Eggman's hands, field 30 = 1
 +0    set objects[116].kind = 0x0
 +0    set objects[116].map_eggman.timer = 1
 +0    set objects[116].map_eggman.pose = 0

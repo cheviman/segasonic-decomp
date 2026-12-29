@@ -27,14 +27,17 @@ This repository stays the faithful reference: the game to play, built on it, goe
 
 | | |
 |---|---|
-| Functions decompiled, named and commented | 2,437 of 2,451; the other 14 are the board's memory tests, kept as the original |
+| Functions decompiled, named and commented | 2,523 of 2,523 |
+| Variables, members and tables of the data with a comment that says what they are | 3,164 of 3,164 |
 | Functions with something of the CPU, the board or the ROM's layout left ([what is counted](docs/details.md#reading-the-c)) | none |
 | Bytes of the program ROMs accounted for | 786,432 of 786,432 |
-| Scenarios identical to the original (state, picture, sound) | 98 of 98, 1.5 million frames ([how it is checked](docs/details.md#how-it-is-verified)) |
-| The same scenarios on a big-endian processor (PowerPC) | 98 of 98 (state, picture, sound) |
+| Scenarios identical to the original (state, picture, sound), with its accidents still in the C (`c01336e`) | 98 of 98, 1.5 million frames ([how it is checked](docs/details.md#how-it-is-verified)) |
+| The same with the accidents out, and put back in a copy to compare (picture, sound) | 95 of 98; the other 3 are the operator's menu and a marker of the map |
+| On a big-endian processor (PowerPC), `c01336e` | 98 of 98 (state, picture, sound); not played since |
 
-The arcade's own logic (`src/arcade/`: coins, the memory tests, the operator's menu) is kept as the original: it is the
-cabinet's, and a port does not have one. Video and sound go through layers (`runtime/include/video/layer.h`,
+The C is the game and nothing else: what the original did by accident of its processor and its memory is not in it
+([the list](docs/details.md#what-differs-from-the-original)). The arcade's own logic (`src/arcade/`: coins, the
+operator's menu) is the cabinet's, and a port does not have one. Video and sound go through layers (`runtime/include/video/layer.h`,
 `runtime/include/sound/layer.h`), so each port writes its own back-end.
 
 How it is verified, the assets, the tools and how the C reads: [docs/details.md](docs/details.md). How it got here:
@@ -71,6 +74,9 @@ The build takes the assets out of your ROM set into `assets/` and packs them int
 the game loads when it starts; no executable holds any of it. Change an asset, build again, and the change is in the
 game. The executable can be copied anywhere with SDL2's library and the pack beside it. With no pack, the first run
 makes it from your ROM set: `sonic.zip` beside the game, or the one you drop on the window it opens.
+
+The assets are sorted by what they are of, not by their order in the ROM: the sprite sheets in `assets/sprites` and the
+tile sheets in `assets/tiles`, named by character, stage and screen ([the list](docs/details.md#the-assets)).
 
 ## Playing
 

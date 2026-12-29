@@ -3,62 +3,113 @@
  *    Description: the stage's background: the palettes animated per stage, the palette sets and the backdrop, and the four tilemap layers (pictures, mixing, per-stage scroll)
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
  */
 #include "game.h"
 
-/* stage_06_background_step */
-enum stage_06_background
+/* a layer's blend setting: the layers it blends with */
+#define BLEND_WITH_GROUND 0x80u
+#define BLEND_WITH_MIDDLE 0x100u
+#define BLEND_WITH_FRONT  0x200u
+#define BLEND_WITH_FAR    0x400u
+#define BLEND_WITH_BITMAP 0x800u
+
+#define MIXER_BLEND_LOW 0xFFu        /* and what is under them */
+#define MIXER_BLEND_AMOUNT_3 0xB00u  /* blending on, amount 3 */
+#define MIXER_BLEND_STAGE_06 0xA4u   /* stage 6's background: colours go to both halves of the palette */
+
+#define EVERY_PLANE (VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_PLANE_BITMAP)
+/* stage 6's background planes: the ground and far layers and the text, drawn outside the windows too */
+#define STAGE_06_PLANES (VIDEO_PLANE_0 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_OUTSIDE_PLANE_0 | VIDEO_OUTSIDE_PLANE_1)
+
+#define LAYER_WRAP_X 1023u  /* a plane's 2 x 2 pages: 1024 x 512 pixels */
+#define LAYER_WRAP_Y 511u
+#define SHAKE_PIXEL 256     /* a pixel of stage_06_shake */
+
+#define ROW_SCROLL_WAVE_STEPS 128
+#define ROW_SCROLL_PAGE_0 42u /* the tile pages of the front layer's two row scroll tables */
+#define ROW_SCROLL_PAGE_1 40u
+
+/* a colour the forest's palettes bring, by its number, and what it is once they are in */
+#define FOREST_COLOUR_NUMBER 0x61D0u
+#define FOREST_COLOUR 0x7B0u
+
+#define FAR_MARK_COLOUR 0xF70u /* the other colour 0 that goes with the far layer's marked cells */
+
+/* the palettes (rows of 16 colours) that the animations write */
+enum animated_palettes
 {
-	BACKGROUND_START,
-	BACKGROUND_FOREST,
-	BACKGROUND_DRIFT,
-	BACKGROUND_JAWS,
-	BACKGROUND_CLOSE_JAWS,
-	BACKGROUND_ISLAND_TOWER,
-	BACKGROUND_TOWER_CYCLES,
-	BACKGROUND_SHAKE,
-	BACKGROUND_START_2,
+	PALETTE_ROW_STAGE_04 = 0x428,
+	PALETTE_ROW_STAGE_06_CYCLE_0 = 0x41D,
+	PALETTE_ROW_STAGE_06_CYCLE_1 = 0x420,
+	PALETTE_ROW_STAGE_09 = 0x445,
+	PALETTE_ROW_STAGE_10_0 = 0x452,
+	PALETTE_ROW_STAGE_10_1 = 0x453,
+	PALETTE_ROW_STAGE_12 = 0x440,
+	PALETTE_ROW_STAGES_13_14 = 0x446,
+	PALETTE_ROW_STAGE_15_0 = 0x449,
+	PALETTE_ROW_STAGE_15_1 = 0x448,
+	PALETTE_ROW_STAGE_16_0 = 0x45A,
+	PALETTE_ROW_STAGE_16_1 = 0x44A,
+	PALETTE_ROW_GROUND_PICTURE = 0x45F,
+	PALETTE_ROW_STAGE = 0x5C0,
 };
 
-#define LAYER_BLEND_ON 0x80u /* in a tile layer's blend setting */
+/* the backdrop's colours */
+enum backdrop
+{
+	BACKDROP_STAGES_03_07 = 0x200,
+	BACKDROP_STAGES_09_19 = 0x6212,
+	BACKDROP_UNUSED = 0x19AA,
+};
+
+/* The pages of a plane's 2 x 2 map, a byte each. */
+void set_plane_pages(uint16_t *pages, uint8_t top_left, uint8_t top_right, uint8_t bottom_left, uint8_t bottom_right)
+{
+	pages[0] = top_left | top_right << 8;
+	pages[1] = bottom_left | bottom_right << 8;
+}
+
+/* Four bytes of a 2 x 2 block of a table with rows of width bytes, the first in the low byte. */
+uint32_t block_of_bytes(const uint8_t *block, int width)
+{
+	return block[0] | block[1] << 8 | block[width] << 16 | block[width + 1] * (1u << 24);
+}
 
 /* The cloudy horizon and the forest, palette set 1, once its palettes are in. */
 static void show_stage_06_forest(void)
 {
 
-	if (game->mixer_blend != 0xA4u)
+	if (game->mixer_blend != MIXER_BLEND_STAGE_06)
 	{
-		game->mixer_blend = 0xA4u;
+		game->mixer_blend = MIXER_BLEND_STAGE_06;
 		return;
 	}
 	load_default_palettes();
 	load_palette_set_and_backdrop(1u);
-	if (video_colour_at(0x61D0u) != 0x7B0u)
+	if (video_colour_at(FOREST_COLOUR_NUMBER) != FOREST_COLOUR)
 	{
-		game->mixer_blend = 0xA4u;
+		game->mixer_blend = MIXER_BLEND_STAGE_06;
 		return;
 	}
 	game->camera_x = 0;
-	game->camera_y = -0x600000;
+	game->camera_y = -FIXED(96);
 	update_camera_view();
-	game->far_layer_scroll_x = 0u;
-	game->far_layer_scroll_y = 0u;
+	game->far_layer_scroll_x_int = 0u;
+	game->far_layer_scroll_y_int = 0u;
 	game->middle_layer_scroll_x = 0u;
 	game->middle_layer_scroll_y = 0u;
 	game->ground_layer_scroll_x = 0u;
-	game->ground_layer_scroll_y = 0xFFA00000u;
-	video_planes_hide(VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_PLANE_BITMAP);
+	game->ground_layer_scroll_y = -FIXED(96);
+	video_planes_hide(EVERY_PLANE);
 	run_layer_script(cloudy_horizon_script);
 	run_layer_script(stage_06_forest_script);
-	game->far_layer_pages[0] = 0u;
-	game->far_layer_pages[1] = 0u;
-	game->ground_layer_pages[0] = 0x505u;
-	game->ground_layer_pages[1] = 0x505u;
-	video_planes_show(VIDEO_PLANE_0 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_OUTSIDE_PLANE_0 | VIDEO_OUTSIDE_PLANE_1);
+	set_plane_pages(game->far_layer_pages, 0, 0, 0, 0);
+	set_plane_pages(game->ground_layer_pages, 5, 5, 5, 5);
+	video_planes_show(STAGE_06_PLANES);
 	game->stage_06_background_step++;
 }
 
@@ -66,39 +117,41 @@ static void show_stage_06_forest(void)
 static void show_stage_06_jaws(void)
 {
 
-	video_planes_hide(VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_PLANE_BITMAP);
-	game->mixer_blend &= 0x1F00u;
+	video_planes_hide(EVERY_PLANE);
+	game->mixer_blend &= MIXER_BLEND_HIGH;
 	run_layer_script(clear_tile_page_00_script);
 	run_layer_script(stage_06_upper_jaw_script);
 	run_layer_script(clear_tile_page_0a_script);
 	run_layer_script(stage_06_lower_jaw_script);
-	game->ground_layer_pages[0] = 1u;
-	game->ground_layer_pages[1] = 0u;
-	game->far_layer_pages[0] = 6u;
-	game->far_layer_pages[1] = 0u;
-	video_planes_show(VIDEO_PLANE_0 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_OUTSIDE_PLANE_0 | VIDEO_OUTSIDE_PLANE_1);
+	set_plane_pages(game->ground_layer_pages, 1, 0, 0, 0);
+	set_plane_pages(game->far_layer_pages, 6, 0, 0, 0);
+	video_planes_show(STAGE_06_PLANES);
 	game->ground_layer_scroll_x_int = 0u;
 	game->ground_layer_scroll_y_int = 144u;
-	game->far_layer_scroll_x = 0u;
-	game->far_layer_scroll_y = -144;
-	video_plane_mixing(VIDEO_PLANE_0, mixer_defaults->layer[1] | VIDEO_MIXING(0xFu, 0u, 0u));
-	video_plane_mixing(VIDEO_PLANE_3, mixer_defaults->layer[4] | VIDEO_MIXING(0xFu, 0u, 0u));
+	game->far_layer_scroll_x_int = 0u;
+	game->far_layer_scroll_y_int = -144;
+	video_plane_mixing(VIDEO_PLANE_0, mixer_defaults->layer[1] | VIDEO_MIXING(15u, 0u, 0u));
+	video_plane_mixing(VIDEO_PLANE_3, mixer_defaults->layer[4] | VIDEO_MIXING(15u, 0u, 0u));
 	game->stage_06_background_step++;
 }
 
 /* Closes the jaws over the screen, 16 pixels a frame each; once shut, the shake and its sound. */
 static void close_stage_06_jaws(void)
 {
+	int16_t upper = 0, lower = 0; /* how far each jaw still is, signed */
+
 	game->ground_layer_scroll_y_int -= 16u;
-	if ((int16_t)game->ground_layer_scroll_y_int <= 0)
+	upper = game->ground_layer_scroll_y_int;
+	if (upper <= 0)
 		game->ground_layer_scroll_y_int = 0u;
-	game->far_layer_scroll_y += 16u;
-	if ((int16_t)game->far_layer_scroll_y >= 0)
-		game->far_layer_scroll_y = 0u;
-	if ((game->ground_layer_scroll_y_int | game->far_layer_scroll_y) != 0u)
+	game->far_layer_scroll_y_int += 16u;
+	lower = game->far_layer_scroll_y_int;
+	if (lower >= 0)
+		game->far_layer_scroll_y_int = 0u;
+	if ((game->ground_layer_scroll_y_int | game->far_layer_scroll_y_int) != 0u)
 		return;
 	game->stage_06_background_step = BACKGROUND_SHAKE;
-	game->stage_06_shake = 0x800u;
+	game->stage_06_shake = 8 * SHAKE_PIXEL;
 	game->stage_06_shake_sign = 0;
 	play_sound(SOUND_CLANK);
 }
@@ -121,25 +174,23 @@ static void start_palette_set_cycle(struct palette_set_cycle *cycle_set, uint32_
 static void show_stage_06_island_tower(void)
 {
 
-	game->mixer_blend &= 0x1F00u;
-	game->mixer_blend |= 0xA4u;
-	start_palette_set_cycle(&game->palette_set_cycles[0], 0x41Du, stage_06_cycle_palettes_0, 2u, 3u);
-	start_palette_set_cycle(&game->palette_set_cycles[1], 0x420u, stage_06_cycle_palettes_1, 7u, 2u);
+	game->mixer_blend &= MIXER_BLEND_HIGH;
+	game->mixer_blend |= MIXER_BLEND_STAGE_06;
+	start_palette_set_cycle(&game->palette_set_cycles[0], PALETTE_ROW_STAGE_06_CYCLE_0, stage_06_cycle_palettes_0, 2u, 3u);
+	start_palette_set_cycle(&game->palette_set_cycles[1], PALETTE_ROW_STAGE_06_CYCLE_1, stage_06_cycle_palettes_1, 7u, 2u);
 	game->camera_x = 0;
 	game->camera_y = 0;
 	update_camera_view();
-	game->far_layer_scroll_x = 0u;
-	game->far_layer_scroll_y = 0u;
+	game->far_layer_scroll_x_int = 0u;
+	game->far_layer_scroll_y_int = 0u;
 	game->ground_layer_scroll_x_int = 0u;
 	game->ground_layer_scroll_y_int = 0u;
-	video_planes_hide(VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_PLANE_BITMAP);
+	video_planes_hide(EVERY_PLANE);
 	run_layer_script(cloudy_horizon_script);
 	run_layer_script(stage_06_island_tower_script);
-	game->far_layer_pages[0] = 0x100u;
-	game->far_layer_pages[1] = 0x302u;
-	game->ground_layer_pages[0] = 0x605u;
-	game->ground_layer_pages[1] = 0x807u;
-	video_planes_show(VIDEO_PLANE_0 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT | VIDEO_OUTSIDE_PLANE_0 | VIDEO_OUTSIDE_PLANE_1);
+	set_plane_pages(game->far_layer_pages, 0, 1, 2, 3);
+	set_plane_pages(game->ground_layer_pages, 5, 6, 7, 8);
+	video_planes_show(STAGE_06_PLANES);
 	video_plane_mixing(VIDEO_PLANE_0, mixer_defaults->layer[1]);
 	video_plane_mixing(VIDEO_PLANE_3, mixer_defaults->layer[4]);
 	game->stage_06_background_step++;
@@ -164,7 +215,7 @@ static void cycle_stage_06_tower_palettes(void)
 	}
 	for (rolls = 0; rolls < 2; rolls++)
 	{
-		if ((next_random() & 0xFu) > 2)
+		if (next_random() % 16u > 2)
 			return;
 	}
 	cycle_palette_set(&game->palette_set_cycles[0]);
@@ -180,15 +231,15 @@ static void shake_stage_06(void)
 	if (game->stage_06_shake == 0u)
 		return;
 	previous_shake = game->stage_06_shake;
-	game->stage_06_shake = previous_shake - 0x80;
-	if (previous_shake < 0x80)
+	game->stage_06_shake = previous_shake - SHAKE_PIXEL / 2;
+	if (previous_shake < SHAKE_PIXEL / 2)
 		game->stage_06_shake = 0u;
-	shake_y = game->stage_06_shake >> 8;
-	game->stage_06_shake_sign = ~game->stage_06_shake_sign;
+	shake_y = game->stage_06_shake / SHAKE_PIXEL;
+	game->stage_06_shake_sign = game->stage_06_shake_sign == 0 ? -1 : 0;
 	if (game->stage_06_shake_sign != 0)
 		shake_y = -shake_y;
 	game->ground_layer_scroll_y_int = shake_y;
-	game->far_layer_scroll_y = shake_y;
+	game->far_layer_scroll_y_int = shake_y;
 }
 
 /* The stage 6 opening's background, by stage_06_background_step: the cloudy horizon and the forest
@@ -200,8 +251,8 @@ void update_stage_06_background(void)
 	{
 	case BACKGROUND_START:
 	case BACKGROUND_START_2:
-		game->mixer_blend &= 0x1F00u;
-		game->mixer_blend |= 0xA4u;
+		game->mixer_blend &= MIXER_BLEND_HIGH;
+		game->mixer_blend |= MIXER_BLEND_STAGE_06;
 		game->camera_x = 0;
 		game->camera_y = 0;
 		update_camera_view();
@@ -211,10 +262,11 @@ void update_stage_06_background(void)
 		show_stage_06_forest();
 		return;
 	case BACKGROUND_DRIFT:
-		game->ground_layer_scroll_x -= 0x2000u;
-		game->middle_layer_scroll_x -= 0x1000u;
-		game->far_layer_scroll_x = game->middle_layer_scroll_x >> 16;
-		game->far_layer_scroll_y_fraction = (int32_t)game->middle_layer_scroll_x < 0 ? 0xFFFFu : 0u;
+		game->ground_layer_scroll_x -= FIXED(1) / 8;
+		game->middle_layer_scroll_x -= FIXED(1) / 16;
+		game->far_layer_scroll_x_int = game->middle_layer_scroll_x >> 16;
+		/* x's sign, one word over: the far layer's y fraction */
+		game->far_layer_scroll_y_fraction = game->middle_layer_scroll_x >> 31 != 0u ? UINT16_MAX : 0u;
 		return;
 	case BACKGROUND_JAWS:
 		show_stage_06_jaws();
@@ -235,32 +287,31 @@ void update_stage_06_background(void)
 }
 
 /* Runs the stage's palette animation: animate_palette_stage_04, _09, _0a, _0c,
-   animate_palette_stage_0d_0e (stages 13 and 14), _0f or _10; the other stages have none. Hands back the
-   colour number where it left off, 0 in the stages with none: the frame's copies go there. */
+   animate_palette_stage_0d_0e (stages 13 and 14), _0f or _10; the other stages have none. */
 void animate_stage_palette(void)
 {
 	switch (game->stage)
 	{
-	case 4:
+	case STAGE_LANDSLIDE_LIMBO:
 		animate_palette_stage_04();
 		return;
-	case 9:
+	case STAGE_ICY_ISLE:
 		animate_palette_stage_09();
 		return;
-	case 10:
+	case STAGE_DESERT_DODGE:
 		animate_palette_stage_0a();
 		return;
-	case 12:
+	case STAGE_EGGMANS_TOWER_2:
 		animate_palette_stage_0c();
 		return;
-	case 13:
-	case 14:
+	case STAGE_EGGMANS_TOWER_3:
+	case STAGE_EGGMANS_TOWER_4:
 		animate_palette_stage_0d_0e();
 		return;
-	case 15:
+	case STAGE_EGGMANS_TOWER_5:
 		animate_palette_stage_0f();
 		return;
-	case 16:
+	case STAGE_WILD_WATER_WAYS:
 		animate_palette_stage_10();
 		return;
 	}
@@ -282,48 +333,48 @@ static void animate_palette_cycle(uint32_t record, uint8_t delay, int8_t frames,
    stage_10_cycle_palettes_1, 8 of 1 row every 4. */
 void animate_palette_stage_10(void)
 {
-	animate_palette_cycle(0, 6, 8, stage_10_cycle_palettes_0, 0x45Au, 6);
-	animate_palette_cycle(1, 4, 8, stage_10_cycle_palettes_1, 0x44Au, 1);
+	animate_palette_cycle(0, 6, 8, stage_10_cycle_palettes_0, PALETTE_ROW_STAGE_16_0, 6);
+	animate_palette_cycle(1, 4, 8, stage_10_cycle_palettes_1, PALETTE_ROW_STAGE_16_1, 1);
 }
 
 /* Stage 12's palette animation: stage_0c_cycle_palettes, 8 frames of 1 row every 6. */
 void animate_palette_stage_0c(void)
 {
-	animate_palette_cycle(0, 6, 8, stage_0c_cycle_palettes, 0x440u, 1);
+	animate_palette_cycle(0, 6, 8, stage_0c_cycle_palettes, PALETTE_ROW_STAGE_12, 1);
 }
 
 /* The palette animation of stages 13 and 14: stage_0d_0e_cycle_palettes, 8 frames of 1 row every 6. */
 void animate_palette_stage_0d_0e(void)
 {
-	animate_palette_cycle(0, 6, 8, stage_0d_0e_cycle_palettes, 0x446u, 1);
+	animate_palette_cycle(0, 6, 8, stage_0d_0e_cycle_palettes, PALETTE_ROW_STAGES_13_14, 1);
 }
 
 /* Stage 15's palette animation: stage_0f_cycle_palettes_0, 6 frames of 3 rows every 12, and
    stage_0f_cycle_palettes_1, 6 of 1 row every 6. */
 void animate_palette_stage_0f(void)
 {
-	animate_palette_cycle(0, 12, 6, stage_0f_cycle_palettes_0, 0x449u, 3);
-	animate_palette_cycle(1, 6, 6, stage_0f_cycle_palettes_1, 0x448u, 1);
+	animate_palette_cycle(0, 12, 6, stage_0f_cycle_palettes_0, PALETTE_ROW_STAGE_15_0, 3);
+	animate_palette_cycle(1, 6, 6, stage_0f_cycle_palettes_1, PALETTE_ROW_STAGE_15_1, 1);
 }
 
 /* Stage 10's palette animation: stage_0a_cycle_palettes_0, 6 frames of 1 row every 5, and
    stage_0a_cycle_palettes_1, 10 of 9 rows every 5. */
 void animate_palette_stage_0a(void)
 {
-	animate_palette_cycle(0, 5, 6, stage_0a_cycle_palettes_0, 0x452u, 1);
-	animate_palette_cycle(1, 5, 10, stage_0a_cycle_palettes_1, 0x453u, 9);
+	animate_palette_cycle(0, 5, 6, stage_0a_cycle_palettes_0, PALETTE_ROW_STAGE_10_0, 1);
+	animate_palette_cycle(1, 5, 10, stage_0a_cycle_palettes_1, PALETTE_ROW_STAGE_10_1, 9);
 }
 
 /* Stage 9's palette animation: stage_09_cycle_palettes, 7 frames of 2 rows every 3. */
 void animate_palette_stage_09(void)
 {
-	animate_palette_cycle(0, 3, 7, stage_09_cycle_palettes, 0x445u, 2);
+	animate_palette_cycle(0, 3, 7, stage_09_cycle_palettes, PALETTE_ROW_STAGE_09, 2);
 }
 
 /* Stage 4's palette animation: stage_04_cycle_palettes, 8 frames every 4, each to 2 rows. */
 void animate_palette_stage_04(void)
 {
-	animate_palette_cycle(0, 4, 8, stage_04_cycle_palettes, 0x428u, 2);
+	animate_palette_cycle(0, 4, 8, stage_04_cycle_palettes, PALETTE_ROW_STAGE_04, 2);
 }
 
 /* Steps the palette cycle at cycle: every delay frames it queues the next 16-colour frame of palettes
@@ -387,7 +438,7 @@ void load_stage_palette_set(void)
 
 /* Loads palette set set: its tile bank from stage_tile_bank_bits, its palette list from
    stage_palette_sets, the backdrop as one colour, and the backdrop's colour by the current stage, not set:
-   0x200 in stages 3 and 7, 0x6212 in 9 and 19, else 0. */
+   one colour in stages 3 and 7, another in 9 and 19, else 0. */
 void load_palette_set_and_backdrop(uint32_t set)
 {
 	const uint8_t *banks = stage_tile_bank_bits;
@@ -400,45 +451,44 @@ void load_palette_set_and_backdrop(uint32_t set)
 	video_backdrop_table_set(VIDEO_BACKDROP_BANK(1u));
 	switch (game->stage)
 	{
-	case 0:
-	case 1:
-	case 2:
-	case 4:
-	case 5:
-	case 6:
-	case 8:
-	case 10:
-	case 11:
-	case 12:
-	case 13:
-	case 14:
-	case 15:
-	case 16:
-	case 17:
-	case 18:
+	case STAGE_TOWER_TOP:
+	case STAGE_1:
+	case STAGE_2:
+	case STAGE_LANDSLIDE_LIMBO:
+	case STAGE_CAGE:
+	case STAGE_OPENING:
+	case STAGE_VOLCANIC_VAULT:
+	case STAGE_DESERT_DODGE:
+	case STAGE_EGGMANS_TOWER_1:
+	case STAGE_EGGMANS_TOWER_2:
+	case STAGE_EGGMANS_TOWER_3:
+	case STAGE_EGGMANS_TOWER_4:
+	case STAGE_EGGMANS_TOWER_5:
+	case STAGE_WILD_WATER_WAYS:
+	case STAGE_ESCAPE:
+	case STAGE_18:
 		video_backdrop_colour(0u);
 		break;
-	case 3:
-	case 7:
-		video_backdrop_colour(0x200u);
+	case STAGE_TRAP_TOWER:
+	case STAGE_HOW_TO_PLAY:
+		video_backdrop_colour(BACKDROP_STAGES_03_07);
 		break;
-	case 9:
-	case 19:
-		video_backdrop_colour(0x6212u);
+	case STAGE_ICY_ISLE:
+	case STAGE_19:
+		video_backdrop_colour(BACKDROP_STAGES_09_19);
 		break;
 	}
 }
 
-/* Unused: the backdrop's colour = 0x19AA, a case of load_palette_set_and_backdrop's stage switch that no
+/* Unused: the backdrop's colour = BACKDROP_UNUSED, a case of load_palette_set_and_backdrop's stage switch that no
    stage uses. */
 void set_unused_backdrop_colour(void)
 {
-	video_backdrop_colour(0x19AAu);
+	video_backdrop_colour(BACKDROP_UNUSED);
 }
 
 /* Prepares a full-screen picture on the ground layer: display off for 3 frames, the other tile bank, the
-   tile_bank_1_palette_list palettes, only the ground layer and the text layer on, the ground layer scroll 0 and pages 0. Hands
-   back load_palette_list's dest. */
+   tile_bank_1_palette_list palettes, only the ground layer and the text layer on, the ground layer scroll 0 and pages 0. */
 void init_ground_layer_picture_screen(void)
 {
 
@@ -452,8 +502,7 @@ void init_ground_layer_picture_screen(void)
 	video_planes_set_hidden(VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_BITMAP);
 	game->ground_layer_scroll_x_int = 0u;
 	game->ground_layer_scroll_y_int = 0u;
-	game->ground_layer_pages[0] = 0u;
-	game->ground_layer_pages[1] = 0u;
+	set_plane_pages(game->ground_layer_pages, 0, 0, 0, 0);
 }
 
 /* Unused: init_ground_layer_picture_screen, then winners_dont_use_drugs_script on page 0: the "WINNERS DON'T USE
@@ -480,10 +529,9 @@ void show_ground_layer_picture(void)
 {
 	init_ground_layer_picture_screen();
 
-	game->ground_layer_pages[0] = 0x101u;
-	game->ground_layer_pages[1] = 0x101u;
+	set_plane_pages(game->ground_layer_pages, 1, 1, 1, 1);
 	run_layer_script(sonic_head_pattern_script);
-	queue_vblank_copy(ground_layer_picture_palette, video_colour_of(0x45Fu, 0u));
+	queue_vblank_copy(ground_layer_picture_palette, video_colour_of(PALETTE_ROW_GROUND_PICTURE, 0u));
 }
 
 /* The stage's layer mixing: the four tile layers' priorities (stage_layer_priorities), which of them are
@@ -505,46 +553,45 @@ void set_stage_layer_mixing(void)
 void init_middle_layer(void)
 {
 
-	game->middle_layer_pages[0] = 0x100Fu;
-	game->middle_layer_pages[1] = 0x1211u;
+	set_plane_pages(game->middle_layer_pages, 15, 16, 17, 18);
 	run_layer_script(clear_tile_page_0f_script);
 	run_layer_script(clear_tile_page_10_script);
 	run_layer_script(clear_tile_page_11_script);
 	run_layer_script(clear_tile_page_12_script);
 	switch (game->stage)
 	{
-	case 0:
-	case 1:
-	case 2:
-	case 3:
-	case 4:
-	case 5:
-	case 6:
-	case 7:
-	case 8:
-	case 10:
-	case 11:
-	case 12:
-	case 13:
-	case 14:
-	case 15:
-	case 17:
-	case 18:
-		game->mixer_middle_layer_blend &= ~LAYER_BLEND_ON;
+	case STAGE_TOWER_TOP:
+	case STAGE_1:
+	case STAGE_2:
+	case STAGE_TRAP_TOWER:
+	case STAGE_LANDSLIDE_LIMBO:
+	case STAGE_CAGE:
+	case STAGE_OPENING:
+	case STAGE_HOW_TO_PLAY:
+	case STAGE_VOLCANIC_VAULT:
+	case STAGE_DESERT_DODGE:
+	case STAGE_EGGMANS_TOWER_1:
+	case STAGE_EGGMANS_TOWER_2:
+	case STAGE_EGGMANS_TOWER_3:
+	case STAGE_EGGMANS_TOWER_4:
+	case STAGE_EGGMANS_TOWER_5:
+	case STAGE_ESCAPE:
+	case STAGE_18:
+		game->mixer_middle_layer_blend &= ~BLEND_WITH_GROUND;
 		return;
-	case 9:
-	case 19:
-		game->mixer_ground_layer_blend &= ~0x780u;
-		game->mixer_middle_layer_blend &= ~0x780u;
-		game->mixer_front_layer_blend &= ~0x780u;
-		game->mixer_far_layer_blend &= ~0x780u;
-		game->mixer_ground_layer_blend |= 0x100u;
+	case STAGE_ICY_ISLE:
+	case STAGE_19:
+		game->mixer_ground_layer_blend &= ~(BLEND_WITH_GROUND | BLEND_WITH_MIDDLE | BLEND_WITH_FRONT | BLEND_WITH_FAR);
+		game->mixer_middle_layer_blend &= ~(BLEND_WITH_GROUND | BLEND_WITH_MIDDLE | BLEND_WITH_FRONT | BLEND_WITH_FAR);
+		game->mixer_front_layer_blend &= ~(BLEND_WITH_GROUND | BLEND_WITH_MIDDLE | BLEND_WITH_FRONT | BLEND_WITH_FAR);
+		game->mixer_far_layer_blend &= ~(BLEND_WITH_GROUND | BLEND_WITH_MIDDLE | BLEND_WITH_FRONT | BLEND_WITH_FAR);
+		game->mixer_ground_layer_blend |= BLEND_WITH_MIDDLE;
 		return;
-	case 16:
-		game->mixer_ground_layer_blend |= 0x100u;
-		game->mixer_blend |= 0xB00u;
-		game->mixer_middle_layer_blend &= ~0xF00u;
-		game->mixer_middle_layer_blend &= ~LAYER_BLEND_ON;
+	case STAGE_WILD_WATER_WAYS:
+		game->mixer_ground_layer_blend |= BLEND_WITH_MIDDLE;
+		game->mixer_blend |= MIXER_BLEND_AMOUNT_3;
+		game->mixer_middle_layer_blend &= ~(BLEND_WITH_MIDDLE | BLEND_WITH_FRONT | BLEND_WITH_FAR | BLEND_WITH_BITMAP);
+		game->mixer_middle_layer_blend &= ~BLEND_WITH_GROUND;
 		return;
 	}
 	unreachable();
@@ -555,13 +602,13 @@ void update_middle_layer_scroll(void)
 {
 	switch (game->stage)
 	{
-	case 3:
-	case 7:
-	case 8:
-	case 9:
-	case 10:
-	case 11:
-	case 16:
+	case STAGE_TRAP_TOWER:
+	case STAGE_HOW_TO_PLAY:
+	case STAGE_VOLCANIC_VAULT:
+	case STAGE_ICY_ISLE:
+	case STAGE_DESERT_DODGE:
+	case STAGE_EGGMANS_TOWER_1:
+	case STAGE_WILD_WATER_WAYS:
 		set_middle_layer_scroll_to_camera();
 		break;
 	}
@@ -583,10 +630,10 @@ static void fill_row_scroll_waves(void)
 	game->row_scroll_wave_step = 0u;
 	for (table = 0; table < 2; table++)
 	{
-		line = video_line_at(table == 0u ? 0x2Au : 0x28u, 0u);
+		line = video_line_at(table == 0u ? ROW_SCROLL_PAGE_0 : ROW_SCROLL_PAGE_1, 0u);
 		for (i = 0; i < 256; i++)
 		{
-			game->row_scroll_wave_step &= 0x7Fu;
+			game->row_scroll_wave_step %= ROW_SCROLL_WAVE_STEPS;
 			video_line_value(line, sine_table[game->row_scroll_wave_step * 8] >> 13);
 			game->row_scroll_wave_step++;
 			video_line_next(&line);
@@ -594,12 +641,12 @@ static void fill_row_scroll_waves(void)
 	}
 }
 
-/* The front layer blends, amount 0xB00 of mixer_blend. */
+/* The front layer blends with the ground layer, at amount 3. */
 static void blend_front_layer(void)
 {
-	game->mixer_front_layer_blend |= LAYER_BLEND_ON;
-	game->mixer_blend &= 0xFFu;
-	game->mixer_blend |= 0xB00u;
+	game->mixer_front_layer_blend |= BLEND_WITH_GROUND;
+	game->mixer_blend &= MIXER_BLEND_LOW;
+	game->mixer_blend |= MIXER_BLEND_AMOUNT_3;
 }
 
 /* Puts the front layer on tile pages 10-13 and clears them, then sets the stage's blending; in stages 1 and 2 it
@@ -607,44 +654,43 @@ static void blend_front_layer(void)
 void init_front_layer(void)
 {
 
-	game->front_layer_pages[0] = 0xB0Au;
-	game->front_layer_pages[1] = 0xD0Cu;
+	set_plane_pages(game->front_layer_pages, 10, 11, 12, 13);
 	run_layer_script(clear_tile_page_0a_script);
 	run_layer_script(clear_tile_page_0b_script);
 	run_layer_script(clear_tile_page_0c_script);
 	run_layer_script(clear_tile_page_0d_script);
 	switch (game->stage)
 	{
-	case 0:
-	case 17:
-	case 18:
-		game->mixer_front_layer_blend &= ~LAYER_BLEND_ON;
+	case STAGE_TOWER_TOP:
+	case STAGE_ESCAPE:
+	case STAGE_18:
+		game->mixer_front_layer_blend &= ~BLEND_WITH_GROUND;
 		return;
-	case 1:
-	case 2:
+	case STAGE_1:
+	case STAGE_2:
 		fill_row_scroll_waves();
 		blend_front_layer();
 		return;
-	case 3:
-	case 5:
-	case 6:
-	case 7:
-	case 8:
-	case 9:
-	case 10:
-	case 11:
-	case 12:
-	case 13:
-	case 14:
-	case 15:
-		game->mixer_front_layer_blend &= ~LAYER_BLEND_ON;
+	case STAGE_TRAP_TOWER:
+	case STAGE_CAGE:
+	case STAGE_OPENING:
+	case STAGE_HOW_TO_PLAY:
+	case STAGE_VOLCANIC_VAULT:
+	case STAGE_ICY_ISLE:
+	case STAGE_DESERT_DODGE:
+	case STAGE_EGGMANS_TOWER_1:
+	case STAGE_EGGMANS_TOWER_2:
+	case STAGE_EGGMANS_TOWER_3:
+	case STAGE_EGGMANS_TOWER_4:
+	case STAGE_EGGMANS_TOWER_5:
+		game->mixer_front_layer_blend &= ~BLEND_WITH_GROUND;
 		return;
-	case 4:
+	case STAGE_LANDSLIDE_LIMBO:
 		blend_front_layer();
 		return;
-	case 16:
-	case 19:
-		game->mixer_front_layer_blend &= ~0xF00u;
+	case STAGE_WILD_WATER_WAYS:
+	case STAGE_19:
+		game->mixer_front_layer_blend &= ~(BLEND_WITH_MIDDLE | BLEND_WITH_FRONT | BLEND_WITH_FAR | BLEND_WITH_BITMAP);
 		return;
 	}
 	unreachable();
@@ -656,19 +702,19 @@ void update_front_layer_scroll(void)
 {
 	switch (game->stage)
 	{
-	case 1:
-	case 2:
-	case 9:
-	case 10:
-	case 16:
-	case 19:
+	case STAGE_1:
+	case STAGE_2:
+	case STAGE_ICY_ISLE:
+	case STAGE_DESERT_DODGE:
+	case STAGE_WILD_WATER_WAYS:
+	case STAGE_19:
 		set_front_layer_scroll_to_camera();
 		break;
-	case 3:
-	case 7:
+	case STAGE_TRAP_TOWER:
+	case STAGE_HOW_TO_PLAY:
 		set_front_layer_scroll_stages_03_07();
 		break;
-	case 4:
+	case STAGE_LANDSLIDE_LIMBO:
 		set_front_layer_scroll_stage_04();
 		break;
 	}
@@ -677,40 +723,37 @@ void update_front_layer_scroll(void)
 /* The front layer's scroll = the camera's position in whole pixels (camera_x_pixels, camera_y_pixels). */
 void set_front_layer_scroll_to_camera(void)
 {
-	game->front_layer_scroll_x = game->camera_x_pixels;
-	game->front_layer_scroll_y = game->camera_y_pixels;
+	game->front_layer_scroll_x_int = game->camera_x_pixels;
+	game->front_layer_scroll_y_int = game->camera_y_pixels;
 }
 
 /* Stages 3 and 7: the front layer on pages 10-13, scrolled with the camera, 16 further in x and y once
    scroll_position reaches 37209. */
 void set_front_layer_scroll_stages_03_07(void)
 {
-	game->front_layer_pages[0] = 0xB0Au;
-	game->front_layer_pages[1] = 0xD0Cu;
-	game->front_layer_scroll_x = game->camera_x >> 16;
-	game->front_layer_scroll_y = game->camera_y >> 16;
+	set_plane_pages(game->front_layer_pages, 10, 11, 12, 13);
+	game->front_layer_scroll_x_int = game->camera_x >> 16;
+	game->front_layer_scroll_y_int = game->camera_y >> 16;
 	if (game->scroll_position >= 37209)
 	{
-		game->front_layer_scroll_x = game->camera_x_pixels + 16;
-		game->front_layer_scroll_y = game->camera_y_pixels + 16;
+		game->front_layer_scroll_x_int = game->camera_x_pixels + 16;
+		game->front_layer_scroll_y_int = game->camera_y_pixels + 16;
 	}
 }
 
 /* Stage 4: the front layer on pages 10-13, scrolled with the camera. */
 void set_front_layer_scroll_stage_04(void)
 {
-	game->front_layer_pages[0] = 0xB0Au;
-	game->front_layer_pages[1] = 0xD0Cu;
+	set_plane_pages(game->front_layer_pages, 10, 11, 12, 13);
 	set_front_layer_scroll_to_camera();
 }
 
 /* The far layer on the given pages, at scroll 0. */
-static void show_far_layer_pages(uint16_t pages_0, uint16_t pages_1)
+static void show_far_layer_pages(uint8_t top_left, uint8_t top_right, uint8_t bottom_left, uint8_t bottom_right)
 {
-	game->far_layer_pages[0] = pages_0;
-	game->far_layer_pages[1] = pages_1;
-	game->far_layer_scroll_x = 0u;
-	game->far_layer_scroll_y = 0u;
+	set_plane_pages(game->far_layer_pages, top_left, top_right, bottom_left, bottom_right);
+	game->far_layer_scroll_x_int = 0u;
+	game->far_layer_scroll_y_int = 0u;
 }
 
 /* Draws the far layer for the stage and sets far_layer_block_map_width (stage_far_layer_widths): the default script with
@@ -723,62 +766,61 @@ void init_far_layer(void)
 	game->far_layer_block_map_width = stage_far_layer_widths[stage];
 	switch (stage)
 	{
-	case 0:
-	case 1:
-	case 2:
-	case 3:
-	case 5:
-	case 6:
-	case 7:
-	case 17:
-	case 18:
+	case STAGE_TOWER_TOP:
+	case STAGE_1:
+	case STAGE_2:
+	case STAGE_TRAP_TOWER:
+	case STAGE_CAGE:
+	case STAGE_OPENING:
+	case STAGE_HOW_TO_PLAY:
+	case STAGE_ESCAPE:
+	case STAGE_18:
 		run_layer_script(default_far_layer_script);
-		show_far_layer_pages(0x505u, 0x606u);
+		show_far_layer_pages(5, 5, 6, 6);
 		set_far_layer_page_5_flags();
 		return;
-	case 4:
+	case STAGE_LANDSLIDE_LIMBO:
 		run_layer_script(stage_04_far_layer_script);
 		run_layer_script(stage_04_far_layer_fill_script);
-		show_far_layer_pages(0x505u, 0x606u);
+		show_far_layer_pages(5, 5, 6, 6);
 		return;
-	case 8:
-	case 19:
+	case STAGE_VOLCANIC_VAULT:
+	case STAGE_19:
 		run_layer_script(stage_08_far_layer_script);
-		show_far_layer_pages(0x505u, 0x505u);
+		show_far_layer_pages(5, 5, 5, 5);
 		return;
-	case 9:
-	case 11:
+	case STAGE_ICY_ISLE:
+	case STAGE_EGGMANS_TOWER_1:
 		run_layer_script(clear_tile_page_05_script);
 		run_layer_script(clear_tile_page_06_script);
 		run_layer_script(clear_tile_page_07_script);
 		run_layer_script(clear_tile_page_08_script);
-		game->far_layer_pages[0] = 0x605u;
-		game->far_layer_pages[1] = 0x807u;
+		set_plane_pages(game->far_layer_pages, 5, 6, 7, 8);
 		game->video_layer_opaque_shadow = 0u;
 		return;
-	case 10:
+	case STAGE_DESERT_DODGE:
 		run_layer_script(stage_0a_far_layer_script);
-		show_far_layer_pages(0x707u, 0x707u);
+		show_far_layer_pages(7, 7, 7, 7);
 		return;
-	case 12:
+	case STAGE_EGGMANS_TOWER_2:
 		run_layer_script(stage_0c_far_layer_script);
-		show_far_layer_pages(0x505u, 0x505u);
+		show_far_layer_pages(5, 5, 5, 5);
 		return;
-	case 13:
+	case STAGE_EGGMANS_TOWER_3:
 		run_layer_script(stage_0d_far_layer_script);
-		show_far_layer_pages(0x505u, 0x505u);
+		show_far_layer_pages(5, 5, 5, 5);
 		return;
-	case 14:
+	case STAGE_EGGMANS_TOWER_4:
 		run_layer_script(stage_0e_far_layer_script);
-		show_far_layer_pages(0x505u, 0x505u);
+		show_far_layer_pages(5, 5, 5, 5);
 		return;
-	case 15:
+	case STAGE_EGGMANS_TOWER_5:
 		run_layer_script(stage_0f_far_layer_script);
-		show_far_layer_pages(0x505u, 0x505u);
+		show_far_layer_pages(5, 5, 5, 5);
 		return;
-	case 16:
+	case STAGE_WILD_WATER_WAYS:
 		run_layer_script(stage_10_far_layer_script);
-		show_far_layer_pages(0x505u, 0x505u);
+		show_far_layer_pages(5, 5, 5, 5);
 		return;
 	}
 }
@@ -791,7 +833,7 @@ void init_far_layer_cleared_pages(void)
 	run_layer_script(clear_tile_page_0b_script);
 	run_layer_script(clear_tile_page_0c_script);
 	run_layer_script(clear_tile_page_0d_script);
-	show_far_layer_pages(0xC0Du, 0xA0Bu);
+	show_far_layer_pages(13, 12, 11, 10);
 	set_far_layer_page_5_flags();
 }
 
@@ -799,7 +841,7 @@ void init_far_layer_cleared_pages(void)
    without its scripts. */
 void show_default_far_layer_pages(void)
 {
-	show_far_layer_pages(0x505u, 0x606u);
+	show_far_layer_pages(5, 5, 6, 6);
 }
 
 /* Sets video_layer_opaque_shadow and the other colour 0, and marks every cell of tile page 5 onwards
@@ -809,8 +851,8 @@ void set_far_layer_page_5_flags(void)
 	video_cell_place dest = {0};
 	uint32_t i = 0;
 
-	game->video_layer_opaque_shadow = 0xAu;
-	video_colour_other(0u, 0xF70u);
+	game->video_layer_opaque_shadow = VIDEO_PLANE_1 | VIDEO_PLANE_3;
+	video_colour_other(0u, FAR_MARK_COLOUR);
 	dest = video_cell_at(5u, 0u, 0u);
 	for (i = 0; i < 1024; i++)
 	{
@@ -824,52 +866,50 @@ void set_far_layer_page_5_flags(void)
    the camera itself in 9 and 20; the other stages leave it alone. */
 void update_far_layer_scroll(void)
 {
+	int16_t three_views_x = 0, three_views_y = 0;
+
 	switch (game->stage)
 	{
-	case 0:
+	case STAGE_TOWER_TOP:
 		if (game->scroll_ended != 0)
 		{
-			game->far_layer_scroll_x = game->view_x >> 2;
-			game->far_layer_scroll_y = (game->view_y >> 2) + 128;
+			game->far_layer_scroll_x_int = game->view_x >> 2;
+			game->far_layer_scroll_y_int = (game->view_y >> 2) + 128;
 			break;
 		}
 		/* fall through */
-	case 3:
-	case 5:
-	case 6:
-	case 7:
-	case 10:
-		game->far_layer_scroll_x = game->view_x >> 1;
-		game->far_layer_scroll_y = (game->view_y >> 1) + 128;
+	case STAGE_TRAP_TOWER:
+	case STAGE_CAGE:
+	case STAGE_OPENING:
+	case STAGE_HOW_TO_PLAY:
+	case STAGE_DESERT_DODGE:
+		game->far_layer_scroll_x_int = game->view_x >> 1;
+		game->far_layer_scroll_y_int = (game->view_y >> 1) + 128;
 		select_far_layer_pages();
 		return;
-	case 9:
-	case 20:
-		game->far_layer_scroll_x = game->camera_x_pixels;
-		game->far_layer_scroll_y = game->camera_y_pixels;
+	case STAGE_ICY_ISLE:
+	case 20: /* number: past the last stage, no stage has it */
+		game->far_layer_scroll_x_int = game->camera_x_pixels;
+		game->far_layer_scroll_y_int = game->camera_y_pixels;
 		break;
-	case 12:
-	case 14:
+	case STAGE_EGGMANS_TOWER_2:
+	case STAGE_EGGMANS_TOWER_4:
 		/* three times the view, wrapped to 16 bits as a signed number before the quarter */
-		game->far_layer_scroll_x = (int16_t)(game->view_x * 3) >> 2;
-		game->far_layer_scroll_y = (int16_t)(game->view_y * 3) >> 2;
+		three_views_x = game->view_x * 3;
+		three_views_y = game->view_y * 3;
+		game->far_layer_scroll_x_int = three_views_x >> 2;
+		game->far_layer_scroll_y_int = three_views_y >> 2;
 		break;
-	case 16:
-		game->far_layer_scroll_x = game->view_x >> 2;
-		game->far_layer_scroll_y = game->view_y >> 2;
+	case STAGE_WILD_WATER_WAYS:
+		game->far_layer_scroll_x_int = game->view_x >> 2;
+		game->far_layer_scroll_y_int = game->view_y >> 2;
 		break;
 	}
 }
 
-/* Four bytes of a 2 x 2 block of a table with rows of width bytes, the first in the low byte. */
-static uint32_t block_of_bytes(const uint8_t *block, int width)
-{
-	return block[0] | (uint32_t)block[1] << 8 | (uint32_t)block[width] << 16 | (uint32_t)block[width + 1] << 24;
-}
-
 /* Sets far_layer_pages from the stage's stage_far_layer_block_maps: the pages of the 2 x 2 blocks at the far layer's scroll
    (get_far_layer_block), each placed by far_layer_quadrant_grid (rows of 3, quadrants 0-3) at the parity of the
-   block's column and of its row x (far_layer_block_map_width - 1); the scroll is wrapped to 0x3FF, 0x1FF. */
+   block's column and of its row x (far_layer_block_map_width - 1); the scroll is wrapped to the pages (1024 x 512). */
 void select_far_layer_pages(void)
 {
 	const uint8_t *map = NULL, *grid = NULL;
@@ -878,31 +918,33 @@ void select_far_layer_pages(void)
 	get_far_layer_block();
 	game->far_layer_block_row *= game->far_layer_block_map_width;
 	map = stage_far_layer_block_maps[game->stage];
-	map += (int16_t)game->far_layer_block_row + (int16_t)game->far_layer_block_column;
+	map += game->far_layer_block_row + game->far_layer_block_column;
 	get_far_layer_block();
 	game->far_layer_block_row *= game->far_layer_block_map_width - 1;
 	grid = &far_layer_quadrant_grid[game->far_layer_block_row & 1][game->far_layer_block_column & 1];
-	game->far_layer_scroll_x &= 0x3FFu;
-	game->far_layer_scroll_y &= 0x1FFu;
+	game->far_layer_scroll_x_int &= LAYER_WRAP_X;
+	game->far_layer_scroll_y_int &= LAYER_WRAP_Y;
 	block_pages = block_of_bytes(map, game->far_layer_block_map_width);
 	quadrants = block_of_bytes(grid, 3);
 	for (i = 0; i < 4; i++)
-		pages |= ((block_pages >> (8 * i)) & 0xFFu) << (8 * ((quadrants >> (8 * i)) & 3u));
+		pages |= ((block_pages >> (8 * i)) & UINT8_MAX) << (8 * ((quadrants >> (8 * i)) % 4u));
 	game->far_layer_pages[0] = pages;
 	game->far_layer_pages[1] = pages >> 16;
 }
 
-/* The the far layer block under its scroll: blocks of 512 x 256 pixels, the rows counted from 1024 above. */
+/* The far layer block under its scroll: blocks of 512 x 256 pixels, the rows counted from 1024 above. */
 void get_far_layer_block(void)
 {
-	game->far_layer_block_column = (int16_t)game->far_layer_scroll_x >> 9;
-	game->far_layer_block_row = (int16_t)(game->far_layer_scroll_y + 1024) >> 8;
+	const int16_t x = game->far_layer_scroll_x_int, y = game->far_layer_scroll_y_int + 1024; /* signed */
+
+	game->far_layer_block_column = x >> 9;
+	game->far_layer_block_row = y >> 8;
 }
 
-/* Copies the stage's own palette (stage_palettes) to the colours from 0x5C0 on. */
+/* Copies the stage's own palette (stage_palettes) to the palettes from 92 on. */
 void load_stage_palette(void)
 {
 	const struct stage_palette *palette = &stage_palettes[game->stage];
 
-	video_program_colours(palette->colours, video_colour_of(0x5C0u, 0u), palette->colour_count);
+	video_program_colours(palette->colours, video_colour_of(PALETTE_ROW_STAGE, 0u), palette->colour_count);
 }

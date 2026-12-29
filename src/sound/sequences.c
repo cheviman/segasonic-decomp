@@ -1,9 +1,9 @@
 /**
  *    Name:        sequences.c
- *    Description: the sequence players stepped at every tick (their events into the MIDI queue, the playlist commands) and the V60's sound commands (songs and sequences started on players, volume fades)
+ *    Description: the sequence players stepped at every tick (their events into the MIDI queue, the playlist commands) and the game's sound commands (songs and sequences started on players, volume fades)
  *    Version:     0.1.0
  *    Created:     13-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, Sega System 32): its sound program in C.
@@ -16,6 +16,26 @@
 #define PLAYER_PLAYLIST   0x20u    /* its song's end goes on with the playlist */
 #define PLAYER_REPORTS    0x10u    /* its end clears player_end_flag: nothing sets it */
 #define PLAYER_PRIORITY   0x0Fu
+
+#define NOTE_OFF_VELOCITY      0x7Fu    /* what a note off of a sequence gets */
+
+/* a song number from here on is a playlist's command, by its low four bits (playlist_command); from 1 to 0xF */
+#define PLAYLIST_COMMANDS      0xF0u
+enum playlist_command_code
+{
+	PLAYLIST_SONG_CHOICE_1 = 0x1,
+	PLAYLIST_SONG_CHOICE_2 = 0x2,
+	PLAYLIST_CLEAR_PLAYER = 0xE,
+	PLAYLIST_CLEAR_ALL = 0xF,
+};
+#define CHOSEN_SONGS           0x90u    /* the first of the songs a playlist picks one of */
+#define PLAYLIST_COMMAND_CODE  0x0Fu    /* a command's bits that say which */
+#define REQUEST_GROUP          0x7Fu    /* the group's bits of what sound_request_group gives */
+#define DELTA_HIGH_BYTE        (0xFFu << 8)
+
+/* the control changes a fade sends: the music's on channel 0xE, an effect's on channel 0xA */
+#define FADE_MUSIC_STATUS      (MIDI_CONTROL_CHANGE | 0xEu)
+#define FADE_EFFECT_STATUS     (MIDI_CONTROL_CHANGE | 0xAu)
 
 /* a sound's flags, over its priority */
 #define SOUND_IS_EFFECT   0x80u
@@ -32,7 +52,6 @@
 #define META_EVENT        0xFFu
 #define META_END          0x2Fu
 #define META_51           0x51u
-#define CONTROL_VOLUME    0x10u
 
 /* A byte at the MIDI queue's end. */
 static void queue_midi_byte(uint8_t byte)
@@ -84,16 +103,16 @@ uint8_t playlist_command(struct sequence_player *player, const struct playlist_s
 {
 	uint32_t i = 0;
 
-	switch (command->song & 0xFu)
+	switch (command->song & PLAYLIST_COMMAND_CODE)
 	{
-	case 0x1:
-		return (sound->playlist_song_choice_1 & 7u) | 0x90u;
-	case 0x2:
-		return (sound->playlist_song_choice_2 & 7u) | 0x90u;
-	case 0xE:
+	case PLAYLIST_SONG_CHOICE_1:
+		return (sound->playlist_song_choice_1 & 7u) | CHOSEN_SONGS;
+	case PLAYLIST_SONG_CHOICE_2:
+		return (sound->playlist_song_choice_2 & 7u) | CHOSEN_SONGS;
+	case PLAYLIST_CLEAR_PLAYER:
 		clear_player(player);
 		return 0u;
-	case 0xF:
+	case PLAYLIST_CLEAR_ALL:
 		for (i = 0; i < SEQUENCE_PLAYERS; i++)
 			clear_player(&sound->sequence_players[i]);
 		return 0u;
@@ -113,23 +132,19 @@ void step_player_if_playing(struct sequence_player *player)
 /* A byte of data into the queue, the message's last. Its bit 7 is not the data's: chain_next_event. */
 static void queue_last_byte(struct sequence_player *player, uint8_t data_byte)
 {
-	if ((data_byte & 0x80u) != 0u)
+	if ((data_byte & MIDI_STATUS_BIT) != 0u)
 		data_byte = chain_next_event(player, data_byte);
 	queue_midi_byte(data_byte);
 	sound->midi_queue_count++;
 }
 
-/* A meta event, from its type on: only 0x51 leaves something, meta_51_value (its last byte as a sign and a magnitude).
-   Hands back the byte after it. */
-static const uint8_t *skip_meta_event(struct sequence_player *player, const uint8_t *event)
+/* Skips a meta event, from its type on (0x51 has no length of its own). Hands back the byte after it. */
+static const uint8_t *skip_meta_event(const uint8_t *event)
 {
 	const uint8_t length = event[1];
 
 	if (event[0] == META_51)
-	{
-		player->meta_51_value = (event[2] & 0x80u) != 0u ? (uint8_t)-event[2] | 0x80u : event[2];
 		return event + 3;
-	}
 	return event + 2 + (length != 0u ? length : 256u);
 }
 
@@ -138,9 +153,9 @@ static const uint8_t *skip_meta_event(struct sequence_player *player, const uint
 static const uint8_t *skip_exclusive(uint8_t status, const uint8_t *event)
 {
 	sound->midi_queue_count++;
-	if (status == 0xF7u)
+	if (status == MIDI_EXCLUSIVE_END)
 		return event + (event[0] != 0u ? event[0] : 256u);
-	while (*event++ != 0xF7u)
+	while (*event++ != MIDI_EXCLUSIVE_END)
 	{
 	}
 	return event;
@@ -153,22 +168,22 @@ static const uint8_t *queue_message(struct sequence_player *player, uint8_t stat
 	uint8_t value = 0;
 
 	queue_midi_byte(status);
-	switch (status & 0xF0u)
+	switch (status & MIDI_COMMAND)
 	{
-	case 0x80:
+	case MIDI_NOTE_OFF:
 		queue_last_byte(player, event[0]);
-		queue_midi_byte(0x7Fu);
+		queue_midi_byte(NOTE_OFF_VELOCITY);
 		return event + 1;
-	case 0xC0:
-	case 0xD0:
+	case MIDI_PROGRAM_CHANGE:
+	case MIDI_CHANNEL_PRESSURE:
 		queue_last_byte(player, event[0]);
 		return event + 1;
-	case 0xB0:
+	case MIDI_CONTROL_CHANGE:
 		value = event[1];
-		if (event[0] == CONTROL_VOLUME)
+		if (event[0] == CC_MUSIC_VOLUME)
 		{
 			if (player->fade_speed == 0u)
-				player->fade_volume = value & 0x7Fu;
+				player->fade_volume = value & MIDI_DATA;
 			else
 				value = player->fade_volume;
 		}
@@ -191,19 +206,19 @@ static bool play_events(struct sequence_player *player)
 
 	for (;;)
 	{
-		player->flags &= (uint8_t)~PLAYER_CHAINED;
-		if ((*event & 0x80u) != 0u)
+		player->flags &= ~PLAYER_CHAINED;
+		if ((*event & MIDI_STATUS_BIT) != 0u)
 			player->running_status = *event++;
 		status = player->running_status;
 		if (status == META_EVENT)
 		{
 			if (*event == META_END)
 				return false;
-			event = skip_meta_event(player, event);
+			event = skip_meta_event(event);
 		}
-		else if (status == 0xF0u || status == 0xF7u)
+		else if (status == MIDI_SYSTEM_EXCLUSIVE || status == MIDI_EXCLUSIVE_END)
 			event = skip_exclusive(status, event);
-		else if (status > 0xF0u)
+		else if (status > MIDI_SYSTEM_EXCLUSIVE)
 			return false;
 		else
 			event = queue_message(player, status, event);
@@ -213,8 +228,8 @@ static bool play_events(struct sequence_player *player)
 		if (player->delta_time != 0u)
 			break;
 	}
-	if ((player->delta_time & 0x80u) != 0u)
-		player->delta_time = (player->delta_time & 0x7Fu) << 7 | *event++;
+	if ((player->delta_time & MIDI_STATUS_BIT) != 0u)    /* a time of two bytes, seven bits each */
+		player->delta_time = (player->delta_time & MIDI_DATA) << 7 | *event++;
 	player->position = event;
 	return true;
 }
@@ -230,7 +245,7 @@ static bool start_next_song(struct sequence_player *player)
 		return false;
 	song = step->song;
 	playlist = step + 1;
-	if (song >= 0xF0u)
+	if (song >= PLAYLIST_COMMANDS)
 		song = playlist_command(player, step, &playlist);
 	if (song == 0u)
 		return false;
@@ -250,8 +265,6 @@ void step_player(struct sequence_player *player)
 	{
 		if (!start_next_song(player))
 		{
-			if ((player->flags & PLAYER_REPORTS) != 0u)
-				clear_player_end_flag();
 			player->flags = 0u;
 			return;
 		}
@@ -263,14 +276,7 @@ void step_player(struct sequence_player *player)
 uint8_t chain_next_event(struct sequence_player *player, uint8_t data_byte)
 {
 	player->flags |= PLAYER_CHAINED;
-	return data_byte & 0x7Fu;
-}
-
-/* Clears player_end_flag; step_player calls it when a player with PLAYER_REPORTS stops. Nothing in the
-   sound program sets that bit or reads player_end_flag. */
-void clear_player_end_flag(void)
-{
-	sound->player_end_flag = 0u;
+	return data_byte & MIDI_DATA;
 }
 
 /* Takes the game's sound command: once a group is asked for, finds the number in its list (sound_groups) and starts it.
@@ -278,7 +284,7 @@ void clear_player_end_flag(void)
    on player 0: a sequence, or a playlist. */
 void poll_sound_command(void)
 {
-	const uint8_t group = sound_request_group() & 0x7Fu;
+	const uint8_t group = sound_request_group() & REQUEST_GROUP;
 	const bool is_asked = sound_request_group() != 0u;
 	const struct sound_header *header = NULL;
 	struct sequence_player *player = NULL;
@@ -326,14 +332,14 @@ void start_song(struct sequence_player *player, uint8_t song_number)
 void start_sequence(const uint8_t *events, struct sequence_player *player)
 {
 	player->position = events;
-	player->delta_time = (player->delta_time & 0xFF00u) + 1u;
+	player->delta_time = (player->delta_time & DELTA_HIGH_BYTE) + 1u;
 	player->flags |= PLAYER_ON;
 }
 
 /* The player of an effect's first event's channel: 0xA to 0xE have players 3 to 7. */
 struct sequence_player *select_channel_player(const struct sound_header *header)
 {
-	return &sound->sequence_players[CHANNEL_PLAYERS + (header->events[0] & 0xFu) - FIRST_EFFECT_CHANNEL];
+	return &sound->sequence_players[CHANNEL_PLAYERS + (header->events[0] & MIDI_CHANNEL) - FIRST_EFFECT_CHANNEL];
 }
 
 /* Zeroes a player, which stops it. */
@@ -343,8 +349,8 @@ void clear_player(struct sequence_player *player)
 }
 
 /* The music player's fade: each time its fade_wait runs down (reloaded from fade_speed) its
-   fade_volume drops by one and goes out as controller 0x10 on channel 0xE (BE 10 v); at 0 it stops the
-   player and sends BE 50 7E and BE 79 00. Nothing in the sound program sets the music's fade_speed. */
+   fade_volume drops by one and goes out as the music's volume (CC_MUSIC_VOLUME) on channel 0xE; at 0 it
+   stops the player and sends a stop for the fade and a reset of the controllers. Nothing in the sound program sets the music's fade_speed. */
 void fade_music_volume(void)
 {
 	struct sequence_player *const player = &sound->sequence_players[0];
@@ -357,19 +363,19 @@ void fade_music_volume(void)
 	player->fade_volume--;
 	if (player->fade_volume == 0u)
 	{
-		player->flags &= (uint8_t)~PLAYER_ON;
+		player->flags &= ~PLAYER_ON;
 		player->fade_speed = 0u;
-		queue_control_change(0xBEu, 0x50u, 0x7Eu);
-		queue_control_change(0xBEu, 0x79u, 0u);
+		queue_control_change(FADE_MUSIC_STATUS, CC_STOP_VOICES, STOP_FOR_FADE);
+		queue_control_change(FADE_MUSIC_STATUS, CC_RESET_CONTROLLERS, 0u);
 		return;
 	}
-	queue_control_change(0xBEu, CONTROL_VOLUME, player->fade_volume);
+	queue_control_change(FADE_MUSIC_STATUS, CC_MUSIC_VOLUME, player->fade_volume);
 	player->fade_wait = player->fade_speed;
 }
 
 /* A player's fade: each time fade_wait runs down (reloaded from fade_speed)
-   fade_channel_volume drops by one and goes out as controller 7 on channel 0xA (BA 07 v); at 0 it stops
-   the player and sends BA 7B 00 (all notes off). Only while fade_speed is set, which nothing in the
+   fade_channel_volume drops by one and goes out as the volume (CC_VOLUME) on channel 0xA; at 0 it stops
+   the player and sends all notes off. Only while fade_speed is set, which nothing in the
    sound program does. */
 void fade_player_volume(struct sequence_player *player)
 {
@@ -385,9 +391,9 @@ void fade_player_volume(struct sequence_player *player)
 	{
 		player->flags = 0u;
 		player->fade_speed = 0u;
-		queue_control_change(0xBAu, 0x7Bu, 0u);
+		queue_control_change(FADE_EFFECT_STATUS, CC_ALL_NOTES_OFF, 0u);
 		return;
 	}
-	queue_control_change(0xBAu, 7u, player->fade_channel_volume);
+	queue_control_change(FADE_EFFECT_STATUS, CC_VOLUME, player->fade_channel_volume);
 	player->fade_wait = player->fade_speed;
 }

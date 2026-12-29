@@ -3,7 +3,7 @@
  *    Description: the stage view, the scroll and the camera: the view set-up and the tile sets around it, the scroll modes and the screen edges the players push, the camera's speeds, shake and path along the sections, the fades between stages, the start section of the demos and the unused scroll skip panel
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
@@ -11,6 +11,24 @@
 #include "game.h"
 
 static void set_velocity_along_section(uint16_t speed);
+
+/* the zoom of stage 0's exit is this / stage_00_exit_zoom >> 8 */
+#define EXIT_ZOOM_RATIO (PLANE_ZOOM_FULL * 0x10000u)
+#define EXIT_ZOOM_FAR 512    /* stage_00_exit_zoom as the zoom in starts */
+#define EXIT_ZOOM_NEAREST 66 /* and as it ends */
+
+#define SECTION_UNIT 0x4000  /* a section's direction straight along an axis */
+#define GROUND_WRAP_X 1023u  /* a plane's 2 x 2 pages: 1024 x 512 pixels */
+#define GROUND_WRAP_Y 511u
+#define COLOUR_OFFSET_BITS 0x1Fu  /* a colour offset's amount */
+#define MIXER_LAYER_OFFSET 0x4000u    /* mixer_*_blend of the text, a layer or the bitmap: it takes a colour offset */
+#define MIXER_SPRITES_OFFSET 0x8000u  /* mixer_sprite_control: the sprites do */
+#define TILE_SET_BITS 0xFFu       /* a tile set's byte of loaded_tile_sets and wanted_tile_sets */
+#define PUSH_EDGE_NONE (-1)
+#define FAST_SCROLL_END 0xFFFFu   /* the end of a stage's list of fast scroll ranges */
+#define BLANK_CELL 13u            /* a tile cell with nothing in it */
+#define BACKDROP_EXIT_ZOOM 0x1356u
+#define BITMAP_LOWER_PAGE 56u     /* the tile pages under the bitmap's lower half, and how many */
 
 /* scroll_way: the way the screen scrolls, which gives the edges the players push */
 enum scroll_way
@@ -28,16 +46,56 @@ enum scroll_way
 };
 
 /* camera_limits_reached: what stops a frame's move along the section */
+#define LIMIT_NONE 0x0u
 #define LIMIT_SECTION_END 0x1u
 #define LIMIT_CAMERA_X 0x2u
 #define LIMIT_CAMERA_Y 0x4u
 
 #define INPUT_BIT_25 0x2000000u /* an input of the unused debug sprite */
 
+#define PALETTE_DEBUG_SPRITE 0x130u /* the unused debug sprite */
+
+/* players_pushing_edge: which players push a leading edge, a bit each */
+enum pushing_players
+{
+	PUSHING_1P = 1,
+	PUSHING_2P,
+	PUSHING_1P_2P,
+	PUSHING_3P,
+	PUSHING_1P_3P,
+	PUSHING_2P_3P,
+	PUSHING_1P_2P_3P,
+};
+
+/* set_screen_push_edges: the quadrant of the section's direction, in the order of sine_table's */
+enum scroll_quadrant
+{
+	SCROLL_QUADRANT_DOWN_RIGHT,
+	SCROLL_QUADRANT_DOWN_LEFT,
+	SCROLL_QUADRANT_UP_LEFT,
+	SCROLL_QUADRANT_UP_RIGHT,
+};
+
+/* camera_shake_phase: before a shake's first frame, then after it */
+enum shake_phase
+{
+	SHAKE_STARTING,
+	SHAKE_STARTED,
+	SHAKE_STARTING_2,
+};
+
+/* scroll_skip_value_index: which value the unused scroll skip panel prints this frame */
+enum scroll_skip_value
+{
+	SKIP_VALUE_X_POSITION,
+	SKIP_VALUE_Y_POSITION,
+	SKIP_VALUE_SCROLL_TOTAL,
+	SKIP_VALUE_X_POSITION_2,
+};
+
 
 /* When the camera's velocity changed: camera_ground_speed = sqrt(vx * vx + vy * vy) << 13 with vx, vy
-   the velocities >> 5 and >> 4, camera_ground_direction the angle of (>> 9, >> 8) turned by 128,
-   camera_map_direction the angle of (>> 8, >> 8). */
+   the velocities >> 5 and >> 4. */
 void compute_camera_ground_speed(void)
 {
 	uint32_t vx = 0, vy = 0;
@@ -47,8 +105,6 @@ void compute_camera_ground_speed(void)
 	vx = game->camera_velocity_x >> 5;
 	vy = game->camera_velocity_y >> 4;
 	game->camera_ground_speed = square_root(vx * vx + vy * vy) << 13;
-	game->camera_ground_direction = (angle_of_vector(game->camera_velocity_y >> 8, game->camera_velocity_x >> 9) + 128) & 0x3FF;
-	game->camera_map_direction = angle_of_vector(game->camera_velocity_y >> 8, game->camera_velocity_x >> 8);
 	game->camera_ground_speed_vx = game->camera_velocity_x;
 	game->camera_ground_speed_vy = game->camera_velocity_y;
 }
@@ -61,7 +117,7 @@ void compute_camera_slope_speed(int32_t slope_factor)
 {
 	uint32_t vx = 0, vy = 0, angle = 0;
 
-	if ((game->camera_velocity_x != 0 || game->camera_velocity_y != 0 || game->camera_slope_speed == 0u) && game->camera_slope_factor == (uint16_t)slope_factor && game->camera_slope_speed_vx == game->camera_velocity_x && game->camera_slope_speed_vy == game->camera_velocity_y)
+	if ((game->camera_velocity_x != 0 || game->camera_velocity_y != 0 || game->camera_slope_speed == 0u) && game->camera_slope_factor == (uint16_t)slope_factor /* cut: the member keeps the factor's low half */ && game->camera_slope_speed_vx == game->camera_velocity_x && game->camera_slope_speed_vy == game->camera_velocity_y)
 		return;
 	game->camera_slope_factor = slope_factor;
 	if (slope_factor == 0)
@@ -73,15 +129,15 @@ void compute_camera_slope_speed(int32_t slope_factor)
 	}
 	else
 	{
-		const uint32_t magnitude = slope_factor < 0 ? -(uint32_t)slope_factor : slope_factor;
+		const uint32_t magnitude = slope_factor < 0 ? -slope_factor : slope_factor;
 
-		vy = divide_s32((uint32_t)game->camera_velocity_y << 11, magnitude + 0x10000u);
+		vy = divide_s32((uint32_t)game->camera_velocity_y << 11, magnitude + WHOLE_PIXEL); /* cut: the bits past 32 drop */
 		game->slope_velocity_y = vy;
 		vx = game->camera_velocity_x >> 5;
 		game->camera_slope_speed = square_root(vx * vx + vy * vy) << 13;
 		angle = angle_of_vector(game->slope_velocity_y, game->camera_velocity_x >> 5);
 	}
-	game->camera_slope_direction = (angle + 128u) & 0x3FFu;
+	game->camera_slope_direction = (angle + 128u) & DIRECTION_WRAP;
 	game->camera_scroll_direction = angle_of_vector(game->camera_velocity_y >> 5, game->camera_velocity_x >> 5);
 	game->camera_slope_speed_vx = game->camera_velocity_x;
 	game->camera_slope_speed_vy = game->camera_velocity_y;
@@ -96,41 +152,79 @@ static void set_scroll_mode_step(const struct scroll_mode_step *step)
 	game->scroll_mode_script = step + 1;
 }
 
-/* Turns the blending of every layer and of the sprites on or off. */
-static void set_every_layer_blending(bool blended)
+/* Turns the colour offsets on or off for the 'parts' of the picture (SCREEN_TEXT and the others). */
+static void switch_colour_offset(uint32_t parts, bool on)
 {
-	if (blended)
+	uint16_t *const layer_blends[] =
 	{
-		game->mixer_text_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_ground_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_middle_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_front_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_far_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_bitmap_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_sprite_control |= MIXER_SPRITES_BLENDED;
+		&game->mixer_text_blend, &game->mixer_ground_layer_blend, &game->mixer_middle_layer_blend, &game->mixer_front_layer_blend,
+		&game->mixer_far_layer_blend, &game->mixer_bitmap_blend,
+	};
+	uint32_t i = 0;
+
+	for (i = 0; i < sizeof layer_blends / sizeof *layer_blends; i++)
+	{
+		if ((parts & (SCREEN_TEXT << i)) == 0u)
+			continue;
+		if (on)
+			*layer_blends[i] |= MIXER_LAYER_OFFSET;
+		else
+			*layer_blends[i] &= ~MIXER_LAYER_OFFSET;
 	}
+	if ((parts & SCREEN_SPRITES) == 0u)
+		return;
+	if (on)
+		game->mixer_sprite_control |= MIXER_SPRITES_OFFSET;
 	else
-	{
-		game->mixer_text_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_ground_layer_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_middle_layer_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_front_layer_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_far_layer_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_bitmap_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_sprite_control &= ~MIXER_SPRITES_BLENDED;
-	}
+		game->mixer_sprite_control &= ~MIXER_SPRITES_OFFSET;
+}
+
+/* The colour offsets on for 'parts' of the picture; the others stay as they are. */
+void colour_offset_on(uint32_t parts)
+{
+	switch_colour_offset(parts, true);
+}
+
+/* The colour offsets off for 'parts' of the picture: they keep their own colours. */
+void colour_offset_off(uint32_t parts)
+{
+	switch_colour_offset(parts, false);
 }
 
 /* The same colour offset for red, blue and green. */
-static void set_colour_offsets(uint16_t offset)
+void set_colour_offsets(int16_t offset)
 {
 	game->color_offset_red = offset;
 	game->color_offset_blue = offset;
 	game->color_offset_green = offset;
 }
 
+/* Moves the colour offsets of red, blue and green by 'change'. */
+void step_colour_offsets(int16_t change)
+{
+	game->color_offset_red += change;
+	game->color_offset_blue += change;
+	game->color_offset_green += change;
+}
+
+/* set_colour_offsets, for the second ones. */
+void set_second_colour_offsets(int16_t offset)
+{
+	game->color_offset_2_red = offset;
+	game->color_offset_2_blue = offset;
+	game->color_offset_2_green = offset;
+}
+
+/* step_colour_offsets, for the second ones. */
+void step_second_colour_offsets(int16_t change)
+{
+	game->color_offset_2_red += change;
+	game->color_offset_2_blue += change;
+	game->color_offset_2_green += change;
+}
+
 /* The unused debug sprite and the circle wipe back to their starts, no tile set loaded, the pages of the ground layer,
-   the front layer and the first layer. */
+   the front layer and plane 0. */
 static void reset_view_tools(void)
 {
 	game->debug_sprite_x = 48u;
@@ -139,13 +233,10 @@ static void reset_view_tools(void)
 	game->circle_wipe_left = 130u;
 	game->circle_wipe_right = 190u;
 	game->circle_wipe_line = 50u;
-	game->unused_circle_wipe_value = 0u;
 	game->circle_wipe_radius = 10;
 	game->loaded_tile_sets = 0u;
-	game->ground_layer_pages[0] = 0x100u;
-	game->ground_layer_pages[1] = 0x302u;
-	game->front_layer_pages[0] = 0xB0Au;
-	game->front_layer_pages[1] = 0xD0Cu;
+	set_plane_pages(game->ground_layer_pages, 0, 1, 2, 3);
+	set_plane_pages(game->front_layer_pages, 10, 11, 12, 13);
 	video_plane_pages(0u, VIDEO_PLANE_PAGES(0u, 1u, 2u, 3u));
 }
 
@@ -154,14 +245,14 @@ static void reset_layer_effects(void)
 {
 	video_planes_hide(VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3);
 	game->fade_speed = 3u;
-	set_every_layer_blending(false);
+	colour_offset_off(SCREEN_ALL);
 	video_mode_clear(VIDEO_MODE_PLANE_2_OFF);
 	video_mode_clear(VIDEO_MODE_PLANE_3_OFF);
 	video_mode_clear(VIDEO_MODE_ZOOM_Y_APART);
-	video_plane_zoom_x(0u, 0x200u);
-	video_plane_zoom_y(0u, 0x200u);
-	video_plane_zoom_x(1u, 0x200u);
-	video_plane_zoom_y(1u, 0x200u);
+	video_plane_zoom_x(0u, PLANE_ZOOM_FULL);
+	video_plane_zoom_y(0u, PLANE_ZOOM_FULL);
+	video_plane_zoom_x(1u, PLANE_ZOOM_FULL);
+	video_plane_zoom_y(1u, PLANE_ZOOM_FULL);
 	game->ground_layer_center_x = 0u;
 	game->ground_layer_center_y = 0u;
 	game->middle_layer_center_x = 0u;
@@ -178,7 +269,7 @@ static void load_first_tile_sets(void)
 	for (i = 0; i < 4; i++)
 	{
 		/* the first in the low byte, the others from the top byte down */
-		game->loaded_tile_sets += (tile_sets[i] & 0xFFu) << (32u - 8u * i) % 32u;
+		game->loaded_tile_sets += (tile_sets[i] & TILE_SET_BITS) << (32u - 8u * i) % 32u;
 		load_tile_set(tile_sets[i]);
 	}
 	game->wanted_tile_sets = game->loaded_tile_sets;
@@ -187,30 +278,30 @@ static void load_first_tile_sets(void)
 /* Every stage but 0, 9 and 16 starts with the layers' blending amounts at 0. */
 static void reset_mixer_blend(void)
 {
-	game->mixer_blend &= 0x1F00u;
+	game->mixer_blend &= MIXER_BLEND_HIGH;
 	switch (game->stage)
 	{
-	case 0:
-	case 9:
-	case 16:
+	case STAGE_TOWER_TOP:
+	case STAGE_ICY_ISLE:
+	case STAGE_WILD_WATER_WAYS:
 		break;
-	case 1:
-	case 2:
-	case 3:
-	case 4:
-	case 5:
-	case 6:
-	case 7:
-	case 8:
-	case 10:
-	case 11:
-	case 12:
-	case 13:
-	case 14:
-	case 15:
-	case 17:
-	case 18:
-	case 19:
+	case STAGE_1:
+	case STAGE_2:
+	case STAGE_TRAP_TOWER:
+	case STAGE_LANDSLIDE_LIMBO:
+	case STAGE_CAGE:
+	case STAGE_OPENING:
+	case STAGE_HOW_TO_PLAY:
+	case STAGE_VOLCANIC_VAULT:
+	case STAGE_DESERT_DODGE:
+	case STAGE_EGGMANS_TOWER_1:
+	case STAGE_EGGMANS_TOWER_2:
+	case STAGE_EGGMANS_TOWER_3:
+	case STAGE_EGGMANS_TOWER_4:
+	case STAGE_EGGMANS_TOWER_5:
+	case STAGE_ESCAPE:
+	case STAGE_18:
+	case STAGE_19:
 		game->mixer_blend = 0u;
 		break;
 	}
@@ -224,15 +315,21 @@ static void reset_stage_scenes(void)
 	game->fade_step = 0u;
 	game->stage_03_end_started = 0u;
 	game->stage_03_end_step = 0u;
-	game->stage_03_end_frames = 0u;
-	game->unused_view_value = 0u;
 	game->stage_00_exit_step = 0u;
 	game->stage_00_exit_delay = 0u;
 	game->stage_00_exit_timer = 0;
 	game->stage_00_exit_zoom = 0u;
-	set_colour_offsets(0u);
+	set_colour_offsets(0);
 	game->stage_05_switch_step = 0;
 	game->map_screen_step = 0u;
+}
+
+/* The 16.16 camera place of a section's limit, counted from the stage's origin, in 16 bits of pixels. */
+static uint32_t place_from_origin(int16_t limit, uint16_t origin)
+{
+	const uint16_t pixels = limit + origin;
+
+	return pixels * WHOLE_PIXEL;
 }
 
 /* The camera and the view at the stage's origin, with its view offsets and scroll end. */
@@ -248,12 +345,30 @@ static void place_camera_at_origin(void)
 	game->scroll_position = 0u;
 	game->stage_block_map_width = stage_block_map_widths[stage];
 	game->camera_origin_x = stage_camera_origins_x[stage];
-	game->camera_x = (uint32_t)game->camera_origin_x << 16;
+	game->camera_x = place_from_origin(0, game->camera_origin_x);
 	game->camera_origin_y = stage_camera_origins_y[stage];
-	game->camera_y = (uint32_t)game->camera_origin_y << 16;
+	game->camera_y = place_from_origin(0, game->camera_origin_y);
 	game->view_offset_y = stage_view_offsets_y[stage];
 	game->view_offset_x = stage_view_offsets_x[stage];
 	game->scroll_end = stage_scroll_ends[stage];
+}
+
+/* A section's scroll speed and base speed, the lists going on to the next's. */
+static void load_section_speeds(const uint8_t *speeds, const uint8_t *follow_speeds)
+{
+	game->scroll_speed = speeds[0];
+	game->section_speed_list = speeds + 1;
+	game->follow_base_speed = follow_speeds[0];
+	game->follow_base_speed_list = follow_speeds + 1;
+}
+
+/* A section's direction, the lists going on to the next's. */
+static void load_section_direction(const int16_t *directions_x, const int16_t *directions_y)
+{
+	game->section_direction_x = directions_x[0];
+	game->section_direction_y = directions_y[0];
+	game->section_direction_x_list = directions_x + 1;
+	game->section_direction_y_list = directions_y + 1;
 }
 
 /* The first section of the stage's tables: speeds, end, limits, scroll mode and direction, and the lists
@@ -263,32 +378,20 @@ static void start_first_section(void)
 	const uint32_t stage = game->stage;
 	const uint16_t *ends = NULL;
 	const int16_t *limits_x = NULL, *limits_y = NULL;
-	const int16_t *directions_x = NULL, *directions_y = NULL;
-	const uint8_t *speeds = NULL;
 
-	speeds = stage_section_speeds[game->stage];
-	game->scroll_speed = speeds[0];
-	game->section_speed_list = speeds + 1;
-	speeds = stage_section_follow_speeds[game->stage];
-	game->follow_base_speed = speeds[0];
-	game->follow_base_speed_list = speeds + 1;
-	ends = stage_section_ends[game->stage];
+	load_section_speeds(stage_section_speeds[stage], stage_section_follow_speeds[stage]);
+	ends = stage_section_ends[stage];
 	game->section_end_list = ends + 1;
 	/* each list of limits starts with the section's start, which the first section leaves aside */
-	limits_x = stage_section_limits_x[game->stage];
+	limits_x = stage_section_limits_x[stage];
 	game->section_limit_x = limits_x[1];
 	game->section_limit_x_list = limits_x + 2;
-	limits_y = stage_section_limits_y[game->stage];
+	limits_y = stage_section_limits_y[stage];
 	game->section_limit_y = limits_y[1];
 	game->section_limit_y_list = limits_y + 2;
-	set_scroll_mode_step(stage_scroll_modes[game->stage]);
+	set_scroll_mode_step(stage_scroll_modes[stage]);
 	game->scroll_ramp_speed = 1u;
-	directions_y = stage_section_directions_y[game->stage];
-	directions_x = stage_section_directions_x[game->stage];
-	game->section_direction_x = directions_x[0];
-	game->section_direction_y = directions_y[0];
-	game->section_direction_x_list = directions_x + 1;
-	game->section_direction_y_list = directions_y + 1;
+	load_section_direction(stage_section_directions_x[stage], stage_section_directions_y[stage]);
 }
 
 /* No shake, no time at the back edge, the floor blocks not locked, the scroll skip panel closed. */
@@ -324,13 +427,11 @@ void init_stage_view(void)
 	load_stage_palette_set();
 	place_camera_at_origin();
 	start_first_section();
-	game->unused_scroll_flag = 0u;
-	game->unused_scroll_offset = -10;
 	game->ground_layer_scroll_x_int = game->camera_x >> 16;
 	game->ground_layer_scroll_y_int = game->camera_y >> 16;
-	game->front_layer_scroll_x = game->ground_layer_scroll_x_int;
+	game->front_layer_scroll_x_int = game->ground_layer_scroll_x_int;
 	game->middle_layer_scroll_x_int = game->ground_layer_scroll_x_int;
-	game->front_layer_scroll_y = game->ground_layer_scroll_y_int;
+	game->front_layer_scroll_y_int = game->ground_layer_scroll_y_int;
 	game->middle_layer_scroll_y_int = game->ground_layer_scroll_y_int;
 	reset_shake_and_tools();
 }
@@ -342,7 +443,6 @@ void init_stage_view(void)
 void update_stage_tile_layers(void)
 {
 	const uint8_t *block = NULL;
-	uint32_t row = 0, column = 0;
 
 	animate_stage_palette();
 	if (game->scroll_ended < 0)
@@ -351,13 +451,7 @@ void update_stage_tile_layers(void)
 	set_ground_layer_scroll_from_camera();
 	block = stage_block_maps[game->stage];
 	block += game->tile_block_row + game->tile_block_column;
-	game->wanted_tile_sets = 0u;
-	for (row = 0; row < 2; row++)
-	{
-		for (column = 0; column < 2; column++)
-			game->wanted_tile_sets += (uint32_t)*block++ << (16 * row + 8 * column);
-		block += game->stage_block_map_width - 2;
-	}
+	game->wanted_tile_sets = block_of_bytes(block, game->stage_block_map_width);
 	if (game->wanted_tile_sets == game->loaded_tile_sets)
 	{
 		game->tile_set_slot = 0u;
@@ -380,11 +474,11 @@ void reload_changed_tile_set(void)
 
 	if (game->tile_sets_in_progress != game->wanted_tile_sets)
 		game->tile_set_slot = 0u;
-	wanted_tile_set = (game->wanted_tile_sets >> (8 * game->tile_set_slot)) & 0xFF;
+	wanted_tile_set = (game->wanted_tile_sets >> (8 * game->tile_set_slot)) & TILE_SET_BITS;
 	game->tile_set_slot++;
 	for (i = 0; i < 4; i++)
 	{
-		if (wanted_tile_set == ((game->loaded_tile_sets >> (8 * i)) & 0xFF))
+		if (wanted_tile_set == ((game->loaded_tile_sets >> (8 * i)) & TILE_SET_BITS))
 		{
 			if (game->tile_set_slot >= 4)
 			{
@@ -436,11 +530,17 @@ static void load_next_scroll_mode(void)
 	game->scroll_ramp_speed = 1u;
 }
 
+/* The scroll positions from from on to place, negative once passed. */
+static int16_t distance_ahead(uint16_t place, uint16_t from)
+{
+	return place - from;
+}
+
 /* The speed while nobody pushes a leading edge: follow_base_speed. With a player at the trailing edge and
    the section's end within 384, back_edge_frames counts, and from 64 frames on the base speed is 6. */
 static uint16_t trailing_edge_speed(void)
 {
-	if (game->player_at_trailing_edge == 0u || (int16_t)(game->section_end_list[0] - game->scroll_position) > 384)
+	if (game->player_at_trailing_edge == 0u || distance_ahead(game->section_end_list[0], game->scroll_position) > 384)
 		return game->follow_base_speed;
 	if (game->back_edge_frames >= 64)
 		game->follow_base_speed = 6u;
@@ -475,26 +575,26 @@ static const struct object *fastest_pushing_player(struct object *players[3], ui
 
 	switch (pushing)
 	{
-	case 1:
+	case PUSHING_1P:
 		break;
-	case 2:
+	case PUSHING_2P:
 		leader = second;
 		break;
-	case 3:
+	case PUSHING_1P_2P:
 		if (first->speed <= second->speed)
 			leader = second;
 		break;
-	case 4:
+	case PUSHING_3P:
 		leader = third;
 		break;
-	case 5:
+	case PUSHING_1P_3P:
 		if (first->speed <= third->speed)
 			leader = third;
 		break;
-	case 6:
+	case PUSHING_2P_3P:
 		leader = third->speed <= second->speed ? second : third;
 		break;
-	case 7:
+	case PUSHING_1P_2P_3P:
 		if (first->speed <= second->speed)
 			leader = second;
 		if (leader->speed <= third->speed)
@@ -584,7 +684,6 @@ void update_scroll(uint32_t speed)
 	case SCROLL_FOLLOW_PLAYERS_2:
 		speed = follow_players_speed();
 		advance_scroll(speed);
-		stale_depth = DEPTH_BEHIND;
 		return;
 	default:
 		return;
@@ -641,7 +740,7 @@ bool is_player_pushing_edge(struct object *object)
 	case PUSH_UP_RIGHT:
 		if (is_player_at_bottom_edge(object) || is_player_at_left_edge(object))
 			break;
-		if (game->stage == 3u && game->scroll_position >= 34729 && game->scroll_position <= 38641)
+		if (game->stage == STAGE_TRAP_TOWER && game->scroll_position >= 34729 && game->scroll_position <= 38641)
 			return is_player_at_top_edge(object);
 		return is_player_at_top_right_edge(object) || is_player_at_right_edge(object) || is_player_at_top_edge(object);
 	default:
@@ -651,10 +750,16 @@ bool is_player_pushing_edge(struct object *object)
 	return false;
 }
 
+/* The columns a slanted edge of one row in two takes over rows rows, in 16 bits. */
+static int16_t slant_columns(int rows)
+{
+	return rows * 2;
+}
+
 /* Whether object is past the slanted line of the top right edge that crosses column 0 at row offset. */
 static bool past_top_right_line(const struct object *object, int offset)
 {
-	return object->screen_y <= (object->screen_x >> 1) + offset || (int16_t)((object->screen_y - offset) * 2) <= object->screen_x;
+	return object->screen_y <= (object->screen_x >> 1) + offset || slant_columns(object->screen_y - offset) <= object->screen_x;
 }
 
 /* Whether object is on or above the line screen_y = screen_x / 2 + 48; past the line 10 further in
@@ -671,7 +776,7 @@ bool is_player_at_top_right_edge(struct object *object)
 /* Whether object is past the slanted line of the bottom right edge that crosses column 0 at row offset. */
 static bool past_bottom_right_line(const struct object *object, int offset)
 {
-	return object->screen_y >= offset - (object->screen_x >> 1) || (int16_t)((offset - object->screen_y) * 2) <= object->screen_x;
+	return object->screen_y >= offset - (object->screen_x >> 1) || slant_columns(offset - object->screen_y) <= object->screen_x;
 }
 
 /* Whether object is on or below the line screen_y = 240 - screen_x / 2. It clears
@@ -688,7 +793,7 @@ bool is_player_at_bottom_right_edge(struct object *object)
 /* Whether object is past the slanted line of the top left edge that crosses column 0 at row offset. */
 static bool past_top_left_line(const struct object *object, int offset)
 {
-	return object->screen_y <= offset - (object->screen_x >> 1) || object->screen_x <= (int16_t)((offset - object->screen_y) * 2);
+	return object->screen_y <= offset - (object->screen_x >> 1) || object->screen_x <= slant_columns(offset - object->screen_y);
 }
 
 /* Whether object is on or above the line screen_y = 192 - screen_x / 2; past the line 10 further in
@@ -704,7 +809,7 @@ bool is_player_at_top_left_edge(struct object *object)
 /* Whether object is past the slanted line of the bottom left edge that crosses column 0 at row offset. */
 static bool past_bottom_left_line(const struct object *object, int offset)
 {
-	return object->screen_y >= (object->screen_x >> 1) + offset || object->screen_x <= (int16_t)((object->screen_y - offset) * 2);
+	return object->screen_y >= (object->screen_x >> 1) + offset || object->screen_x <= slant_columns(object->screen_y - offset);
 }
 
 /* Whether object is on or below the line screen_y = screen_x / 2 + 96. It clears
@@ -772,7 +877,7 @@ bool is_player_at_bottom_edge(struct object *object)
 
 /* From the signs of the section's direction: the quadrant of the scroll, the way the screen scrolls
    (scroll_way) and the screen edges players push in it (push_edge_left, _right, _top, _bottom;
-   0xFFFF none). Hands back where the quadrant starts in sine_table. */
+   PUSH_EDGE_NONE: none). Hands back where the quadrant starts in sine_table. */
 const int16_t *set_screen_push_edges(void)
 {
 	const int16_t direction_x = game->section_direction_x;
@@ -780,16 +885,16 @@ const int16_t *set_screen_push_edges(void)
 	uint32_t quadrant = 0;
 
 	if (direction_y >= 0)
-		quadrant = direction_x >= 0 ? 0 : 1;
+		quadrant = direction_x >= 0 ? SCROLL_QUADRANT_DOWN_RIGHT : SCROLL_QUADRANT_DOWN_LEFT;
 	else
-		quadrant = direction_x < 0 ? 2 : 3;
-	game->push_edge_top = 0xFFFFu;
-	game->push_edge_bottom = 0xFFFFu;
-	game->push_edge_right = 0xFFFFu;
-	game->push_edge_left = 0xFFFFu;
+		quadrant = direction_x < 0 ? SCROLL_QUADRANT_UP_LEFT : SCROLL_QUADRANT_UP_RIGHT;
+	game->push_edge_top = PUSH_EDGE_NONE;
+	game->push_edge_bottom = PUSH_EDGE_NONE;
+	game->push_edge_right = PUSH_EDGE_NONE;
+	game->push_edge_left = PUSH_EDGE_NONE;
 	switch (quadrant)
 	{
-	case 0:
+	case SCROLL_QUADRANT_DOWN_RIGHT:
 		game->scroll_way = PUSH_RIGHT;
 		if (direction_y != 0)
 		{
@@ -800,7 +905,7 @@ const int16_t *set_screen_push_edges(void)
 		game->push_edge_right = 184u;
 		game->push_edge_left = 64u;
 		break;
-	case 1:
+	case SCROLL_QUADRANT_DOWN_LEFT:
 		/* x is not 0 here, nor y in the next quadrant */
 		game->scroll_way = PUSH_DOWN_LEFT;
 		game->push_edge_left = 136u;
@@ -808,14 +913,14 @@ const int16_t *set_screen_push_edges(void)
 		game->push_edge_bottom = 136u;
 		game->push_edge_top = 32u;
 		break;
-	case 2:
+	case SCROLL_QUADRANT_UP_LEFT:
 		game->scroll_way = PUSH_UP_LEFT;
 		game->push_edge_top = 88u;
 		game->push_edge_bottom = 192u;
 		game->push_edge_left = 136u;
 		game->push_edge_right = 256u;
 		break;
-	case 3:
+	case SCROLL_QUADRANT_UP_RIGHT:
 		game->scroll_way = PUSH_UP;
 		if (direction_x != 0)
 		{
@@ -854,7 +959,7 @@ bool is_player_facing_scroll(int16_t heading, const int16_t *sine_entry)
 
 /* Looks through 256 entries of sine_table from sine_entry for the pair the section's y direction lies
    between: true with sine_entry left there, false after them; a direction straight along an axis
-   (0x4000 or -0x4000, the other 0) is found at once. */
+   (SECTION_UNIT either way, the other 0) is found at once. */
 bool is_direction_in_quadrant(const int16_t **sine_entry)
 {
 	const int16_t direction_x = game->section_direction_x;
@@ -863,10 +968,10 @@ bool is_direction_in_quadrant(const int16_t **sine_entry)
 
 	if (direction_y != 0)
 	{
-		if (direction_x == 0 && (direction_y == 0x4000 || direction_y == -0x4000))
+		if (direction_x == 0 && (direction_y == SECTION_UNIT || direction_y == -SECTION_UNIT))
 			return true;
 	}
-	else if (direction_x == 0x4000 || direction_x == -0x4000)
+	else if (direction_x == SECTION_UNIT || direction_x == -SECTION_UNIT)
 		return true;
 	for (i = 0; i < 256; i++)
 	{
@@ -882,7 +987,7 @@ bool is_direction_in_quadrant(const int16_t **sine_entry)
 void scroll_slowing_down(void)
 {
 	game->scroll_mode_timer--;
-	if (game->scroll_mode_timer == 0u && (int16_t)game->scroll_speed >= 2)
+	if (game->scroll_mode_timer == 0u && game->scroll_speed >= 2)
 	{
 		game->scroll_speed--;
 		game->scroll_mode_timer = game->scroll_mode_duration;
@@ -899,7 +1004,7 @@ uint32_t scroll_speeding_up(uint32_t speed)
 	game->scroll_mode_timer--;
 	if (game->scroll_mode_timer == 0u)
 	{
-		if ((int8_t)game->scroll_speed <= (int8_t)game->scroll_ramp_speed)
+		if ((int8_t)game->scroll_speed <= (int8_t)game->scroll_ramp_speed) /* cut: both count as signed bytes */
 		{
 			game->scroll_mode = SCROLL_AT_SPEED;
 			game->scroll_ramp_speed = 1u;
@@ -933,19 +1038,12 @@ void advance_scroll_unless_ended(uint32_t speed)
 void advance_scroll(uint32_t speed)
 {
 	const int16_t *limits = NULL;
-	const int16_t *directions_x = NULL, *directions_y = NULL;
-	const uint8_t *speeds = NULL;
 
 	move_camera_along_path(speed);
 	if (game->scroll_position >= game->section_end_list[0])
 	{
 		game->back_edge_frames = 0u;
-		speeds = game->section_speed_list;
-		game->scroll_speed = speeds[0];
-		game->section_speed_list = speeds + 1;
-		speeds = game->follow_base_speed_list;
-		game->follow_base_speed = speeds[0];
-		game->follow_base_speed_list = speeds + 1;
+		load_section_speeds(game->section_speed_list, game->follow_base_speed_list);
 		limits = game->section_limit_y_list;
 		game->section_limit_y = limits[0];
 		game->section_limit_y_list = limits + 1;
@@ -953,12 +1051,7 @@ void advance_scroll(uint32_t speed)
 		game->section_limit_x = limits[0];
 		game->section_limit_x_list = limits + 1;
 		set_scroll_mode_step(game->scroll_mode_script);
-		directions_x = game->section_direction_x_list;
-		directions_y = game->section_direction_y_list;
-		game->section_direction_x = directions_x[0];
-		game->section_direction_y = directions_y[0];
-		game->section_direction_x_list = directions_x + 1;
-		game->section_direction_y_list = directions_y + 1;
+		load_section_direction(game->section_direction_x_list, game->section_direction_y_list);
 		game->section_end_list = game->section_end_list + 1;
 	}
 	set_camera_velocity(speed);
@@ -989,24 +1082,24 @@ void update_background_scroll(void)
 	update_front_layer_scroll();
 	range = stage_fast_scroll_ranges[game->stage];
 	section_start = game->section_end_list[-1];
-	while (*range != 0xFFFFu && *range <= section_start)
+	while (*range != FAST_SCROLL_END && *range <= section_start)
 		range++;
-	if (*range != 0xFFFFu && game->scroll_position >= *range)
+	if (*range != FAST_SCROLL_END && game->scroll_position >= *range)
 		game->follow_base_speed = 16u;
 }
 
-/* The ground layer's scroll from the camera's pixels, kept within its pages (x & 0x3FF, y & 0x1FF). */
+/* The ground layer's scroll from the camera's pixels, kept within its pages (x wraps at 1024, y at 512). */
 static void set_ground_layer_scroll_wrapped(void)
 {
-	game->ground_layer_scroll_x_int = game->camera_x_pixels & 0x3FFu;
-	game->ground_layer_scroll_y_int = game->camera_y_pixels & 0x1FFu;
+	game->ground_layer_scroll_x_int = game->camera_x_pixels & GROUND_WRAP_X;
+	game->ground_layer_scroll_y_int = game->camera_y_pixels & GROUND_WRAP_Y;
 }
 
 /* The camera climbing straight up by speed, with no limit, the ground layer following it. */
 static void climb_camera(uint32_t speed)
 {
 	game->section_limit_y = -1;
-	game->section_direction_y = -0x4000;
+	game->section_direction_y = -SECTION_UNIT;
 	game->section_direction_x = 0;
 	advance_camera_y(speed);
 	update_camera_view();
@@ -1039,7 +1132,7 @@ enum stage_03_end
 
 /* The cells the scripts of stage 3's end write, from the first of page 0 on: kept in the script dictionary.
    Their addresses fall inside a command of the tile sets' scripts (the last run of cells of three of them), so
-   that is all they come to; the second one also fills 4 cells with 0x0D. */
+   that is all they come to; the second one also fills 4 cells with BLANK_CELL. */
 static void write_dictionary_cells(const uint8_t *codes, uint32_t count, uint32_t blank_cells)
 {
 	video_cell_place cell = video_cell_numbered(0);
@@ -1052,7 +1145,7 @@ static void write_dictionary_cells(const uint8_t *codes, uint32_t count, uint32_
 	}
 	for (i = 0; i < blank_cells; i++)
 	{
-		video_tile_word(cell, 0x0Du);
+		video_tile_word(cell, BLANK_CELL);
 		video_cell_right(&cell);
 	}
 }
@@ -1064,15 +1157,13 @@ static void start_stage_03_end(void)
 
 	write_dictionary_cells(first_codes, 1, 0);
 	write_dictionary_cells(second_codes, 3, 4);
-	game->ground_layer_pages[0] = 0x202u;
-	game->ground_layer_pages[1] = 0x202u;
+	set_plane_pages(game->ground_layer_pages, 2, 2, 2, 2);
 	game->scroll_mode_timer = 60;
 	game->scroll_mode_duration = game->scroll_mode_timer;
 	game->scroll_mode = SCROLL_SPEEDING_UP;
 	game->scroll_speed = 25u;
 	game->stage_03_end_step = STAGE_03_END_SPEEDING_UP;
 	game->stage_03_end_timer = 120;
-	game->stage_03_end_frames = 0u;
 }
 
 /* The climb's last screen: the camera back to the top, its cell and pages, speeding up again. */
@@ -1080,10 +1171,9 @@ static void start_stage_03_last_climb(void)
 {
 	static const uint8_t codes[] = { 3 };
 
-	game->camera_y = 0x10000;
+	game->camera_y = FIXED(1);
 	write_dictionary_cells(codes, 1, 0);
-	game->ground_layer_pages[0] = 0x200u;
-	game->ground_layer_pages[1] = 0x202u;
+	set_plane_pages(game->ground_layer_pages, 0, 2, 2, 2);
 	game->stage_03_end_step++;
 	game->scroll_mode_timer = 5;
 	game->scroll_mode_duration = game->scroll_mode_timer;
@@ -1097,7 +1187,7 @@ static void start_stage_03_last_climb(void)
 void update_scroll_at_end(uint32_t speed)
 {
 	game->scroll_ended = -1;
-	if (game->stage != 3u)
+	if (game->stage != STAGE_TRAP_TOWER)
 		return;
 	if (game->stage_03_end_started == 0u)
 	{
@@ -1108,7 +1198,6 @@ void update_scroll_at_end(uint32_t speed)
 	{
 	case STAGE_03_END_SPEEDING_UP:
 	case STAGE_03_END_SPEEDING_UP_2:
-		game->stage_03_end_frames++;
 		speed = scroll_speeding_up(speed);
 		if (game->scroll_mode == SCROLL_AT_SPEED)
 		{
@@ -1119,7 +1208,6 @@ void update_scroll_at_end(uint32_t speed)
 		climb_at_end(speed);
 		break;
 	case STAGE_03_END_CLIMBING:
-		game->stage_03_end_frames++;
 		speed = game->scroll_speed;
 		game->stage_03_end_timer--;
 		if (game->stage_03_end_timer <= 0)
@@ -1127,9 +1215,8 @@ void update_scroll_at_end(uint32_t speed)
 		climb_at_end(speed);
 		break;
 	case STAGE_03_END_SLOWING:
-		game->stage_03_end_frames++;
 		scroll_slowing_down();
-		if ((int16_t)game->scroll_speed > 1)
+		if (game->scroll_speed > 1)
 			climb_at_end(game->scroll_speed);
 		else
 		{
@@ -1162,7 +1249,7 @@ void spawn_debug_sprite_mover(void)
 	}
 }
 
-/* Unused: the debug sprite's handler: sprite 0x8DB8 (palette 0x130, layer 50) at debug_sprite_x,
+/* Unused: the debug sprite's handler: the map's picture after stage 10 (PALETTE_DEBUG_SPRITE, layer 50) at debug_sprite_x,
    debug_sprite_y; held 1P jump and 1P start move it right and left, 2P jump and input bit 25 down and
    up, a pixel a frame; the two are shown in hex at text cells (3,22) and (8,22). */
 void debug_sprite_mover_update(void)
@@ -1170,11 +1257,11 @@ void debug_sprite_mover_update(void)
 	current_object->screen_x = game->debug_sprite_x;
 	current_object->screen_y = game->debug_sprite_y;
 	current_object->sprite_layer = 50u;
-	current_object->sprite_frame = 0x8DB8u;
-	current_object->sprite_palette = 0x130u;
+	current_object->sprite_frame = PICTURE_MAP_STAGE_PICTURES_AFTER_STAGE_10;
+	current_object->sprite_palette = PALETTE_DEBUG_SPRITE;
 	current_object->sprite_flags = 0u;
-	current_object->sprite_scale = 0x100;
-	queue_sprite_in_layer();
+	current_object->sprite_scale = SCALE_FULL;
+	queue_sprite_in_layer(current_object);
 	if ((game->input_ports_active & INPUT_1P_JUMP) != 0u)
 		game->debug_sprite_x++;
 	if ((game->input_ports_active & INPUT_1P_START) != 0u)
@@ -1183,32 +1270,20 @@ void debug_sprite_mover_update(void)
 		game->debug_sprite_y++;
 	if ((game->input_ports_active & INPUT_BIT_25) != 0u)
 		game->debug_sprite_y--;
-	draw_hex_4(game->debug_sprite_x, 0x200u, video_text_cell(3, 22));
-	draw_hex_4(game->debug_sprite_y, 0x200u, video_text_cell(8, 22));
+	draw_hex_4(game->debug_sprite_x, VIDEO_TEXT_COLOUR(1), video_text_cell(3, 22));
+	draw_hex_4(game->debug_sprite_y, VIDEO_TEXT_COLOUR(1), video_text_cell(8, 22));
 }
 
-/* init_stage_view for every stage but 17 (unused_scroll_flag set first, which init_stage_view clears);
-   stage 17 only clears ending_scene_step. */
+/* init_stage_view for every stage but 17, which only clears ending_scene_step. */
 void start_stage_view(void)
 {
-	if (game->stage != 17u)
+	if (game->stage != STAGE_ESCAPE)
 	{
-		game->unused_scroll_flag = 1u;
 		init_stage_view();
 	}
 	else
 		game->ending_scene_step = 0u;
 }
-
-/* stage_05_switch_step; -1 once switched */
-enum stage_05_switch
-{
-	SWITCH_BLEND,
-	SWITCH_FADE_OUT,
-	SWITCH_BUILD,
-	SWITCH_FADE_IN,
-	SWITCH_BLEND_2,
-};
 
 /* Stage 5's switch to stage 0's view by stage_05_switch_step: every layer blended, a fade to black,
    stage 0's tile layers (coast, horizon, sky, city, tower top) with the camera at 3968,1648 and the other three layers
@@ -1220,7 +1295,7 @@ void run_stage_05_switch(void)
 	{
 	case SWITCH_BLEND:
 	case SWITCH_BLEND_2:
-		set_every_layer_blending(true);
+		colour_offset_on(SCREEN_ALL);
 		game->stage_05_switch_step++;
 		break;
 	case SWITCH_FADE_OUT:
@@ -1243,15 +1318,14 @@ void run_stage_05_switch(void)
 		run_layer_script(stage_00_tower_top_page_3_script);
 		run_layer_script(stage_00_tower_top_page_0_script);
 		run_layer_script(stage_00_tower_top_page_2_script);
-		game->far_layer_pages[0] = 0x707u;
-		game->far_layer_pages[1] = 0x707u;
-		game->camera_x = 0xF800000;
-		game->camera_y = 0x6700000;
+		set_plane_pages(game->far_layer_pages, 7, 7, 7, 7);
+		game->camera_x = FIXED(3968);
+		game->camera_y = FIXED(1648);
 		update_camera_view();
 		set_ground_layer_scroll_wrapped();
-		game->stage = 0u;
+		game->stage = STAGE_TOWER_TOP;
 		update_background_scroll();
-		game->stage = 5u;
+		game->stage = STAGE_CAGE;
 		video_planes_show(VIDEO_PLANE_0 | VIDEO_PLANE_3 | VIDEO_PLANE_TEXT);
 		game->stage_05_switch_step++;
 		break;
@@ -1262,8 +1336,8 @@ void run_stage_05_switch(void)
 		{
 			game->stage_05_switch_step = -1;
 			game->scroll_position = 24154u;
-			game->stage = 0u;
-			set_every_layer_blending(false);
+			game->stage = STAGE_TOWER_TOP;
+			colour_offset_off(SCREEN_ALL);
 			set_far_layer_page_5_flags();
 			game->loaded_tile_sets = STAGE_05_SWITCHED_TILE_SETS;
 		}
@@ -1308,7 +1382,7 @@ static void start_fade(void)
 }
 
 /* The fade's end: the offsets held at it and the next step. */
-static void end_fade_at(uint16_t offset)
+static void end_fade_at(int16_t offset)
 {
 	game->fade_step++;
 	set_colour_offsets(offset);
@@ -1317,26 +1391,24 @@ static void end_fade_at(uint16_t offset)
 /* A step of the offsets, and the fade's end once they reach it. */
 static void step_fade(void)
 {
-	game->color_offset_red += game->fade_delta;
-	game->color_offset_blue += game->fade_delta;
-	game->color_offset_green += game->fade_delta;
+	step_colour_offsets(game->fade_delta);
 	switch (game->fade_kind)
 	{
 	case FADE_TO_BLACK:
-	case 4:
-		if ((int16_t)game->color_offset_red <= OFFSET_BLACK)
+	case 4: /* number: no fade is 4 (start_fade keeps 0-3); it would step as a fade to black */
+		if (game->color_offset_red <= OFFSET_BLACK)
 			end_fade_at(OFFSET_BLACK);
 		break;
 	case FADE_FROM_WHITE:
-		if ((int16_t)game->color_offset_red <= OFFSET_NONE)
+		if (game->color_offset_red <= OFFSET_NONE)
 			end_fade_at(OFFSET_NONE);
 		break;
 	case FADE_FROM_BLACK:
-		if ((int16_t)game->color_offset_red >= OFFSET_NEARLY_NONE)
+		if (game->color_offset_red >= OFFSET_NEARLY_NONE)
 			end_fade_at(OFFSET_NEARLY_NONE);
 		break;
 	case FADE_TO_WHITE:
-		if ((int16_t)game->color_offset_red >= OFFSET_WHITE)
+		if (game->color_offset_red >= OFFSET_WHITE)
 			end_fade_at(OFFSET_WHITE);
 		break;
 	}
@@ -1391,10 +1463,10 @@ enum stage_00_exit
 	EXIT_CLIMB_2,
 };
 
-/* the ground and middle layers' zoom = 0x2000000 / stage_00_exit_zoom >> 8. */
+/* The ground and middle layers' zoom = EXIT_ZOOM_RATIO / stage_00_exit_zoom >> 8. */
 static void zoom_stage_00_exit(void)
 {
-	uint16_t zoom = divide_s32(0x2000000u, game->stage_00_exit_zoom) >> 8;
+	uint16_t zoom = divide_s32(EXIT_ZOOM_RATIO, game->stage_00_exit_zoom) >> 8;
 
 	video_plane_zoom_x(0u, zoom);
 	video_plane_zoom_y(0u, zoom);
@@ -1405,11 +1477,13 @@ static void zoom_stage_00_exit(void)
 /* Whether the ground layer's y scroll is within the 8 pixels from line on. */
 static bool is_stage_00_exit_at_line(uint16_t line)
 {
-	return (uint16_t)(game->ground_layer_scroll_y_int - line) < 8;
+	const uint16_t past = game->ground_layer_scroll_y_int - line;
+
+	return past < 8;
 }
 
 /* The first part of the climb: the tower wall script as the ground layer's y scroll passes 32, then the beam
-   scripts, new pages and blending as it passes 246. The scripts start at dest. */
+   scripts, new pages and blending as it passes 246. */
 static void reveal_stage_00_exit_tower(void)
 {
 	if (game->stage_00_exit_step == EXIT_TOWER_WALL)
@@ -1424,18 +1498,12 @@ static void reveal_stage_00_exit_tower(void)
 	}
 	if (game->stage_00_exit_step < EXIT_CLIMB && is_stage_00_exit_at_line(246))
 	{
-		game->ground_layer_pages[0] = 0x202u;
-		game->ground_layer_pages[1] = 0x202u;
+		set_plane_pages(game->ground_layer_pages, 2, 2, 2, 2);
 		run_layer_script(stage_00_exit_beam_script);
 		run_layer_script(stage_00_exit_beam_end_script);
-		game->mixer_text_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_ground_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_middle_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_front_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_far_layer_blend |= MIXER_LAYER_BLENDED;
-		game->mixer_bitmap_blend &= ~MIXER_LAYER_BLENDED;
-		game->mixer_sprite_control |= MIXER_SPRITES_BLENDED;
-		set_colour_offsets(0u);
+		colour_offset_on(SCREEN_LAYERS | SCREEN_SPRITES);
+		colour_offset_off(SCREEN_TEXT | SCREEN_BITMAP);
+		set_colour_offsets(0);
 		game->stage_00_exit_step++;
 	}
 }
@@ -1456,9 +1524,9 @@ static void whiten_stage_00_exit(void)
 	game->color_offset_blue++;
 	game->color_offset_green++;
 	game->scroll_speed--;
-	if ((int16_t)game->scroll_speed <= 2)
+	if (game->scroll_speed <= 2)
 		game->scroll_speed = 2u;
-	if (game->color_offset_red < 0x1F)
+	if (game->color_offset_red < OFFSET_WHITE)
 	{
 		climb_stage_00_exit();
 		return;
@@ -1476,7 +1544,7 @@ static void whiten_stage_00_exit(void)
 	game->stage_00_exit_step++;
 }
 
-/* Sets up the zoom in: the ground and middle layers back on new pages, scripts from dest. */
+/* Sets up the zoom in: the ground and middle layers back on new pages with their scripts. */
 static void start_stage_00_exit_zoom(void)
 {
 	video_planes_show(VIDEO_PLANE_0);
@@ -1485,20 +1553,18 @@ static void start_stage_00_exit_zoom(void)
 	video_mode_set(VIDEO_MODE_PLANE_2_OFF);
 	video_mode_set(VIDEO_MODE_PLANE_3_OFF);
 	video_mode_set(VIDEO_MODE_ZOOM_Y_APART);
-	video_plane_zoom_x(0u, 0x100u);
-	video_plane_zoom_y(0u, 0x100u);
-	video_plane_zoom_x(1u, 0x100u);
-	video_plane_zoom_y(1u, 0x100u);
+	video_plane_zoom_x(0u, PLANE_ZOOM_FULL / 2);
+	video_plane_zoom_y(0u, PLANE_ZOOM_FULL / 2);
+	video_plane_zoom_x(1u, PLANE_ZOOM_FULL / 2);
+	video_plane_zoom_y(1u, PLANE_ZOOM_FULL / 2);
 	run_layer_script(stage_00_exit_zoom_page_0_script);
 	run_layer_script(stage_00_exit_zoom_page_1_script);
 	run_layer_script(stage_00_exit_zoom_page_2_script);
-	video_backdrop_colour(0x1356u);
-	game->ground_layer_pages[0] = 0x200u;
-	game->ground_layer_pages[1] = 0x202u;
-	game->middle_layer_pages[0] = 0x201u;
-	game->middle_layer_pages[1] = 0x202u;
+	video_backdrop_colour(BACKDROP_EXIT_ZOOM);
+	set_plane_pages(game->ground_layer_pages, 0, 2, 2, 2);
+	set_plane_pages(game->middle_layer_pages, 1, 2, 2, 2);
 	game->stage_00_exit_step++;
-	game->stage_00_exit_zoom = 0x200u;
+	game->stage_00_exit_zoom = EXIT_ZOOM_FAR;
 }
 
 /* The zoom in as the colours come back, a step every 3 frames. */
@@ -1517,7 +1583,7 @@ static void zoom_in_stage_00_exit(void)
 	game->color_offset_red--;
 	game->color_offset_blue--;
 	game->color_offset_green--;
-	if (game->color_offset_red != 0u)
+	if (game->color_offset_red != 0)
 		update_background_scroll();
 	else
 		game->stage_00_exit_step++;
@@ -1525,8 +1591,8 @@ static void zoom_in_stage_00_exit(void)
 
 /* Stage 0's exit by stage_00_exit_step: the camera climbs straight up at scroll_speed (53, later down
    to 2), the tower wall and beam scripts running and pages changing with stage_00_exit_timer; a fade to
-   white; then the ground and middle layers zoom in on new pages (0x2000000 / stage_00_exit_zoom >> 8) as colours come
-   back. The scripts start at dest. */
+   white; then the ground and middle layers zoom in on new pages (EXIT_ZOOM_RATIO / stage_00_exit_zoom >> 8) as colours come
+   back. */
 void update_stage_00_exit_scene(void)
 {
 	if (game->stage_00_exit_step < EXIT_CLIMB)
@@ -1539,8 +1605,7 @@ void update_stage_00_exit_scene(void)
 	case EXIT_CLIMB_2:
 		if (game->stage_00_exit_timer >= 140)
 		{
-			game->ground_layer_pages[0] = 0x100u;
-			game->ground_layer_pages[1] = 0x302u;
+			set_plane_pages(game->ground_layer_pages, 0, 1, 2, 3);
 			game->stage_00_exit_step++;
 		}
 		else
@@ -1549,8 +1614,7 @@ void update_stage_00_exit_scene(void)
 	case EXIT_CLIMB_PAGES_1:
 		if (game->stage_00_exit_timer >= 160)
 		{
-			game->ground_layer_pages[0] = 0x100u;
-			game->ground_layer_pages[1] = 0x303u;
+			set_plane_pages(game->ground_layer_pages, 0, 1, 3, 3);
 			game->stage_00_exit_step++;
 		}
 		else
@@ -1559,8 +1623,7 @@ void update_stage_00_exit_scene(void)
 	case EXIT_CLIMB_PAGES_2:
 		if (game->stage_00_exit_timer >= 175)
 		{
-			game->ground_layer_pages[0] = 0x303u;
-			game->ground_layer_pages[1] = 0x303u;
+			set_plane_pages(game->ground_layer_pages, 3, 3, 3, 3);
 			game->stage_00_exit_step++;
 		}
 		else
@@ -1568,7 +1631,7 @@ void update_stage_00_exit_scene(void)
 		break;
 	case EXIT_CLIMB_SLOWING:
 		game->scroll_speed--;
-		if ((int16_t)game->scroll_speed <= 2)
+		if (game->scroll_speed <= 2)
 			game->scroll_speed = 2u;
 		if (game->stage_00_exit_timer >= 210)
 			game->stage_00_exit_step++;
@@ -1579,9 +1642,8 @@ void update_stage_00_exit_scene(void)
 		whiten_stage_00_exit();
 		break;
 	case EXIT_WHITE:
-		game->ground_layer_pages[0] = 0x505u;
-		game->ground_layer_pages[1] = 0x606u;
-		game->video_layer_opaque_shadow = 0xBu;
+		set_plane_pages(game->ground_layer_pages, 5, 5, 6, 6);
+		game->video_layer_opaque_shadow = VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_3;
 		game->stage_00_exit_step++;
 		break;
 	case EXIT_ZOOM_SET_UP:
@@ -1592,20 +1654,20 @@ void update_stage_00_exit_scene(void)
 		break;
 	case EXIT_ZOOM_ON:
 		update_background_scroll();
-		if ((int16_t)game->stage_00_exit_zoom < 0x42)
-			game->stage_00_exit_zoom = 0x42u;
+		if (game->stage_00_exit_zoom < EXIT_ZOOM_NEAREST)
+			game->stage_00_exit_zoom = EXIT_ZOOM_NEAREST;
 		game->stage_00_exit_zoom--;
 		zoom_stage_00_exit();
 		break;
 	}
 }
 
-/* Masks color_offset_red, _blue and _green to 0-0x1F. */
+/* Keeps the amount bits of color_offset_red, _blue and _green: 0-31. */
 void clamp_colour_offsets(void)
 {
-	game->color_offset_red &= 0x1Fu;
-	game->color_offset_blue &= 0x1Fu;
-	game->color_offset_green &= 0x1Fu;
+	game->color_offset_red &= COLOUR_OFFSET_BITS;
+	game->color_offset_blue &= COLOUR_OFFSET_BITS;
+	game->color_offset_green &= COLOUR_OFFSET_BITS;
 }
 
 /* update_camera_view, then while camera_shake_active every other frame the view's y moves by sine_table
@@ -1619,9 +1681,9 @@ void update_camera_with_shake(void)
 	update_camera_view();
 	if (game->camera_shake_active == 0u)
 		return;
-	if (game->camera_shake_phase == 0u || game->camera_shake_phase == 2u)
+	if (game->camera_shake_phase == SHAKE_STARTING || game->camera_shake_phase == SHAKE_STARTING_2)
 		game->camera_shake_phase++;
-	game->camera_shake_base_y = (uint32_t)game->camera_y_pixels << 16;
+	game->camera_shake_base_y = game->camera_y_pixels * WHOLE_PIXEL;
 	game->camera_shake_frame++;
 	wave = &sine_table[(game->camera_shake_wave + game->camera_shake_step) / 2u];
 	game->camera_shake_step += 10;
@@ -1630,7 +1692,7 @@ void update_camera_with_shake(void)
 		shaken_y = game->camera_shake_base_y;
 	update_camera_view_y(shaken_y);
 	set_ground_layer_scroll_from_camera();
-	if ((int16_t)game->camera_shake_length <= (int16_t)game->camera_shake_step)
+	if (game->camera_shake_length <= game->camera_shake_step)
 	{
 		game->camera_shake_active = 0u;
 		game->camera_shake_frame = 0u;
@@ -1639,7 +1701,7 @@ void update_camera_with_shake(void)
 	}
 }
 
-/* The ground layer's scroll from the camera's pixels (x & 0x3FF, y & 0x1FF) and the camera's place in the stage's
+/* The ground layer's scroll from the camera's pixels (x wraps at 1024, y at 512) and the camera's place in the stage's
    block map: tile_block_column = camera_x_pixels / 512, tile_block_row = camera_y_pixels / 256 *
    stage_block_map_width. */
 void set_ground_layer_scroll_from_camera(void)
@@ -1669,11 +1731,13 @@ void update_camera_view_y(uint32_t y)
    then the camera moves the ways camera_limits_reached leaves. */
 static void move_camera_by_limits(uint32_t speed)
 {
-	if (game->section_end_list[0] < (uint16_t)(game->scroll_position + speed))
+	const uint16_t next_position = game->scroll_position + speed;
+
+	if (game->section_end_list[0] < next_position)
 		game->camera_limits_reached |= LIMIT_SECTION_END;
 	switch (game->camera_limits_reached)
 	{
-	case 0:
+	case LIMIT_NONE:
 		advance_camera_scroll_x_y(speed);
 		break;
 	case LIMIT_SECTION_END:
@@ -1712,7 +1776,9 @@ static bool passes_section_limit(const int16_t *next_limits, int16_t limit, int1
 /* The place from origin that moving place (16.16) by direction * speed reaches. */
 static int16_t next_place(int32_t place, int32_t direction, uint32_t speed, uint16_t origin)
 {
-	return ((int32_t)(direction * speed + place) >> 16) - origin;
+	const int32_t reached = direction * speed + place;
+
+	return (reached >> 16) - origin;
 }
 
 /* Moves the camera along the section by speed: camera_x/_y by section_direction_x/_y * speed unless that
@@ -1791,12 +1857,6 @@ void advance_scroll_position(uint16_t speed)
 	game->scroll_position += speed;
 }
 
-/* The 16.16 camera place of a section's limit, counted from the stage's origin. */
-static uint32_t place_from_origin(int16_t limit, uint16_t origin)
-{
-	return (uint32_t)(uint16_t)(limit + origin) << 16;
-}
-
 /* Puts the camera at the section's x and y limits and scroll_position at the section's end. */
 void snap_camera_to_section_end(void)
 {
@@ -1832,6 +1892,17 @@ void run_scroll_skip_mode(void)
 	scroll_skip_check_exit();
 }
 
+/* Whether button, one of the held ones, was pressed after a release: armed keeps that it was up. */
+static bool is_pressed_after_release(uint32_t held_buttons, uint32_t button, uint8_t *armed)
+{
+	if ((held_buttons & button) == 0u)
+	{
+		*armed = 1u;
+		return false;
+	}
+	return *armed != 0u;
+}
+
 /* Unused: "NEXT:1P JUMP": 1P jump pressed after a release (scroll_skip_next_armed) adds 1 to
    stage_start_section, which is kept at most scroll_skip_last_point; nothing while both jumps are held. */
 void scroll_skip_next_point(void)
@@ -1840,15 +1911,13 @@ void scroll_skip_next_point(void)
 
 	if (held_buttons != (INPUT_1P_JUMP | INPUT_2P_JUMP))
 	{
-		if ((held_buttons & INPUT_1P_JUMP) == 0u)
-			game->scroll_skip_next_armed = 1u;
-		else if (game->scroll_skip_next_armed != 0u)
+		if (is_pressed_after_release(held_buttons, INPUT_1P_JUMP, &game->scroll_skip_next_armed))
 		{
 			game->stage_start_section++;
 			game->scroll_skip_next_armed = 0u;
 		}
 	}
-	if (game->scroll_skip_last_point < (int16_t)game->stage_start_section)
+	if (game->scroll_skip_last_point < game->stage_start_section)
 		game->stage_start_section = game->scroll_skip_last_point;
 }
 
@@ -1860,15 +1929,13 @@ void scroll_skip_previous_point(void)
 
 	if (held_buttons != (INPUT_1P_JUMP | INPUT_2P_JUMP))
 	{
-		if ((held_buttons & INPUT_2P_JUMP) == 0u)
-			game->scroll_skip_back_armed = 1u;
-		else if (game->scroll_skip_back_armed != 0u)
+		if (is_pressed_after_release(held_buttons, INPUT_2P_JUMP, &game->scroll_skip_back_armed))
 		{
 			game->stage_start_section--;
 			game->scroll_skip_back_armed = 0u;
 		}
 	}
-	if ((int16_t)game->stage_start_section < 0)
+	if (game->stage_start_section < 0)
 		game->stage_start_section = 0u;
 }
 
@@ -1880,9 +1947,7 @@ void scroll_skip_check_exit(void)
 
 	if (held_buttons == (INPUT_1P_START | INPUT_2P_START))
 		return;
-	if ((held_buttons & INPUT_2P_START) == 0u)
-		game->scroll_skip_exit_armed = 1u;
-	else if (game->scroll_skip_exit_armed != 0u)
+	if (is_pressed_after_release(held_buttons, INPUT_2P_START, &game->scroll_skip_exit_armed))
 	{
 		game->scroll_skip_open = 0u;
 		draw_text_list(scroll_skip_blank_text);
@@ -1899,9 +1964,7 @@ void scroll_skip_check_call(void)
 
 	if (held_buttons == (INPUT_1P_START | INPUT_2P_START))
 		return;
-	if ((held_buttons & INPUT_1P_START) == 0u)
-		game->scroll_skip_call_armed = 1u;
-	else if (game->scroll_skip_call_armed != 0u)
+	if (is_pressed_after_release(held_buttons, INPUT_1P_START, &game->scroll_skip_call_armed))
 		move_camera_to_start_section();
 }
 
@@ -1913,9 +1976,7 @@ void move_camera_to_start_section(void)
 {
 	const uint32_t section = game->stage_start_section;
 	const int16_t *limits_x = NULL, *limits_y = NULL;
-	const int16_t *directions_x = NULL, *directions_y = NULL;
 	const uint16_t *ends = NULL;
-	const uint8_t *speeds = NULL;
 
 	limits_x = stage_section_limits_x[game->stage] + section;
 	limits_y = stage_section_limits_y[game->stage] + section;
@@ -1925,21 +1986,11 @@ void move_camera_to_start_section(void)
 	game->section_limit_y = limits_y[1];
 	game->section_limit_x_list = limits_x + 2;
 	game->section_limit_y_list = limits_y + 2;
-	directions_x = stage_section_directions_x[game->stage] + section;
-	directions_y = stage_section_directions_y[game->stage] + section;
-	game->section_direction_x = directions_x[0];
-	game->section_direction_y = directions_y[0];
-	game->section_direction_x_list = directions_x + 1;
-	game->section_direction_y_list = directions_y + 1;
+	load_section_direction(stage_section_directions_x[game->stage] + section, stage_section_directions_y[game->stage] + section);
 	ends = stage_section_ends[game->stage] + section;
 	game->scroll_position = ends[0];
 	game->section_end_list = ends + 1;
-	speeds = stage_section_speeds[game->stage] + section;
-	game->scroll_speed = speeds[0];
-	game->section_speed_list = speeds + 1;
-	speeds = stage_section_follow_speeds[game->stage] + section;
-	game->follow_base_speed = speeds[0];
-	game->follow_base_speed_list = speeds + 1;
+	load_section_speeds(stage_section_speeds[game->stage] + section, stage_section_follow_speeds[game->stage] + section);
 	set_scroll_mode_step(stage_scroll_modes[game->stage] + section);
 	game->scroll_ramp_speed = 1u;
 	update_camera_view();
@@ -1947,7 +1998,7 @@ void move_camera_to_start_section(void)
 
 /* Unused: one value a frame (scroll_skip_value_index 0-2): the stage's entry for stage_start_section in
    scroll_skip_value_lists[index] (x position, y position, scroll total) in hex at text cell (34,18),
-   (34,19) or (34,17); after the third, stage_start_section in hex at (24,15) (attribute 0x600). */
+   (34,19) or (34,17); after the third, stage_start_section in hex at (24,15) in text colour 3. */
 void scroll_skip_draw_values(void)
 {
 	const uint16_t *values = scroll_skip_value_lists[game->scroll_skip_value_index][game->stage].values;
@@ -1955,23 +2006,23 @@ void scroll_skip_draw_values(void)
 
 	switch (game->scroll_skip_value_index)
 	{
-	case 0:
-	case 3:
+	case SKIP_VALUE_X_POSITION:
+	case SKIP_VALUE_X_POSITION_2:
 		text_position = video_text_cell(34, 18);
 		break;
-	case 1:
+	case SKIP_VALUE_Y_POSITION:
 		text_position = video_text_cell(34, 19);
 		break;
-	case 2:
+	case SKIP_VALUE_SCROLL_TOTAL:
 		text_position = video_text_cell(34, 17);
 		break;
 	}
-	draw_hex_4(values[game->stage_start_section], 0x200u, text_position);
+	draw_hex_4(values[game->stage_start_section], VIDEO_TEXT_COLOUR(1), text_position);
 	game->scroll_skip_value_index++;
 	if (game->scroll_skip_value_index != 3u)
 		return;
 	game->scroll_skip_value_index = 0u;
-	draw_hex_2(game->stage_start_section, 0x600u, video_text_cell(24, 15));
+	draw_hex_2(game->stage_start_section, VIDEO_TEXT_COLOUR(3), video_text_cell(24, 15));
 }
 
 /* Unused: clears the lower half of the 8 bpp bitmap layer (rows 112-223, also bitmap_address) and turns
@@ -1979,7 +2030,7 @@ void scroll_skip_draw_values(void)
 void clear_bitmap_lower_half(void)
 {
 	game->bitmap_address = video_bitmap_pixel(0u, 112u);
-	video_pages_fill(0x38u, 0x38u, 0u);
+	video_pages_fill(BITMAP_LOWER_PAGE, BITMAP_LOWER_PAGE, 0u);
 	video_planes_show(VIDEO_PLANE_BITMAP);
 	game->bitmap_8bpp = 1u;
 	game->bitmap_window_left = 0;

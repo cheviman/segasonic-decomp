@@ -3,7 +3,7 @@
  *    Description: text: the text layer's font, printing and erasing text, lines, fractions and digits, and the strings drawn with sprites
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
@@ -16,6 +16,14 @@
 /* the glyphs of draw_fraction, the digit added */
 #define FRACTION_NUMERATOR_CHARACTER   0x80u
 #define FRACTION_DENOMINATOR_CHARACTER 0x90u
+
+#define CELL_CHARACTER 0xFFu   /* a text cell's character, under its style */
+#define LINE_BREAK 128u        /* a character from here up starts the next line */
+#define HEIGHT_LINES 0xFFu     /* a frame's height word: the lines... */
+#define HEIGHT_FORMAT 0xFF00u  /* ...under its format bits */
+#define LOW_24_BITS 0xFFFFFFu
+#define HEX_8_STYLE 28
+#define NIBBLE 0xFu
 
 /* the characters of 1 bit a pixel, after the 4 bpp ones */
 #define FONT_1BPP_CHARACTERS 91
@@ -61,6 +69,12 @@ void queue_string_at(int16_t x, int16_t y, uint16_t palette, uint16_t scale, con
 	game->string_count++;
 }
 
+/* A size at a scale, to the nearest pixel. */
+static uint32_t scaled_size(uint32_t size, uint32_t scale)
+{
+	return (size * scale + SCALE_FULL / 2) / SCALE_FULL;
+}
+
 /* After build_sprite_list: turns queued_strings, last string first, into sprite entries at sprite_entry,
    one per character through text_frames, all sized by the string's scale and its first visible
    character's frame (blanks only move x); then sprite_list_end_command, and string_count 0. */
@@ -95,11 +109,11 @@ void draw_queued_strings(video_sprite_place sprite_entry)
 					const uint16_t width = frame->width, height = frame->height;
 
 					visible = true;
-					advance = ((height & 0xFFu) * string_scale + 0x80u) >> 8;
+					advance = scaled_size(height & HEIGHT_LINES, string_scale);
 					sprite.source_width = width;
-					sprite.source_height = height & 0xFFu;
-					sprite.width = (width * string_scale + 0x80u) >> 8;
-					sprite.height = (height & 0xFF00u) | advance;
+					sprite.source_height = height & HEIGHT_LINES;
+					sprite.width = scaled_size(width, string_scale);
+					sprite.height = (height & HEIGHT_FORMAT) | advance;
 					sprite.bank = frame->bank_bits;
 					x += leading_blanks * advance;
 				}
@@ -112,7 +126,6 @@ void draw_queued_strings(video_sprite_place sprite_entry)
 			x += advance;
 			character = *text++;
 		} while (character != 0u);
-		stale_depth = visible;
 	}
 	game->string_count = 0;
 	video_sprite_list_end(sprite_entry, game->sprite_list_end_command);
@@ -120,23 +133,21 @@ void draw_queued_strings(video_sprite_place sprite_entry)
 
 /* Sets up the text layer: its map and characters set (video_text_source), copies the 4 bpp characters of
    text_font into the text characters, expands the 1-bit ones (text_font_rows) in color 1 (expand_font) and
-   clears the text map. Returns the last row expanded. */
-uint32_t load_text_font(void)
+   clears the text map. */
+void load_text_font(void)
 {
 	video_cell_place end = {0};
-	uint32_t pixels = 0;
 
 	video_text_source(VIDEO_TEXT_SOURCE(31u, 7u));
 	end = video_program_cells(text_font, video_font_characters(), FONT_4BPP_CHARACTERS * 16);
-	pixels = expand_font(text_font_rows, video_cell_number(end));
+	expand_font(text_font_rows, video_cell_number(end));
 	video_text_clear();
-	return pixels;
 }
 
 /* Expands the font's FONT_1BPP_CHARACTERS 1-bit characters, 8 rows of a byte, from rows into 4-bit characters
    at dest in pen 1, a row's lowest bit in its leftmost pixel once stored; each row's blank pixels take the row
-   above's pixels moved one pixel right, in pen 2. Returns the last row's pixels. */
-uint32_t expand_font(const uint8_t *rows, uint32_t dest)
+   above's pixels moved one pixel right, in pen 2. */
+void expand_font(const uint8_t *rows, uint32_t dest)
 {
 	uint32_t character = 0, row = 0, x = 0, pixels = 0, shadow = 0;
 
@@ -150,12 +161,11 @@ uint32_t expand_font(const uint8_t *rows, uint32_t dest)
 			pixels = 0u;
 			for (x = 0; x < 8u; x++)
 				pixels |= ((bits >> x) & 1u) << (4u * x);
-			video_bitmap_write32(dest, byte_swap32((shadow & ~(pixels * 0xFu)) | pixels));
+			video_bitmap_write32(dest, byte_swap32((shadow & ~(pixels * NIBBLE)) | pixels));
 			shadow = (pixels + pixels) >> 4;
 			dest += 4u;
 		}
 	}
-	return pixels;
 }
 
 /* The 8 pixels of a 2-bit character row as nibbles, the row's two top bits in the highest. */
@@ -172,7 +182,7 @@ static uint32_t font_row_2bpp(uint16_t row)
    color (its low four bits) making a 4-bit pixel of the character at dest. */
 void expand_font_2bpp(uint8_t color, uint16_t count, const uint16_t *source, uint32_t dest)
 {
-	const uint32_t color_nibbles = (color & 0xFu) * 0x11111111u;
+	const uint32_t color_nibbles = (color & NIBBLE) * EVERY_NIBBLE;
 	uint32_t rows = 0;
 
 	for (rows = count * 8u; rows != 0u; rows--)
@@ -186,7 +196,7 @@ void expand_font_2bpp(uint8_t color, uint16_t count, const uint16_t *source, uin
    set. */
 void expand_font_2bpp_transparent(uint8_t color, uint16_t count, const uint16_t *source, uint32_t dest)
 {
-	const uint32_t color_nibbles = (color & 0xFu) * 0x11111111u;
+	const uint32_t color_nibbles = (color & NIBBLE) * EVERY_NIBBLE;
 	uint32_t rows = 0, x = 0;
 
 	for (rows = count * 8u; rows != 0u; rows--)
@@ -195,8 +205,8 @@ void expand_font_2bpp_transparent(uint8_t color, uint16_t count, const uint16_t 
 		uint32_t opaque = 0;
 
 		for (x = 0; x < 8u; x++)
-			if (((pixels >> (4u * x)) & 0xFu) != 0u)
-				opaque |= 0xFu << (4u * x);
+			if (((pixels >> (4u * x)) & NIBBLE) != 0u)
+				opaque |= NIBBLE << (4u * x);
 		video_bitmap_write32(dest, byte_swap32((pixels + color_nibbles) & opaque));
 		dest += 4u;
 	}
@@ -208,9 +218,9 @@ void draw_fraction(uint16_t attribute, uint32_t numerator, uint32_t denominator,
 {
 	const uint16_t style = VIDEO_TEXT_STYLE(attribute);
 
-	video_text_word(*place, style | (FRACTION_NUMERATOR_CHARACTER + (numerator & 0xFu)));
+	video_text_word(*place, style | (FRACTION_NUMERATOR_CHARACTER + numerator % 16u));
 	video_text_right(place);
-	video_text_word(*place, style | (FRACTION_DENOMINATOR_CHARACTER + (denominator & 0xFu)));
+	video_text_word(*place, style | (FRACTION_DENOMINATOR_CHARACTER + denominator % 16u));
 }
 
 /* Prints each placed text from text until a position of 0; returns where that is. */
@@ -239,7 +249,7 @@ uint16_t print_text_here(const uint8_t **text, video_text_place *place)
 
 	cell |= characters[1];
 	characters += 2;
-	while ((cell & 0xFFu) != 0u)
+	while ((cell & CELL_CHARACTER) != 0u)
 	{
 		video_text_word(*place, cell);
 		cell = VIDEO_TEXT_CHARACTER(cell, *characters++);
@@ -291,9 +301,9 @@ void print_text_lines(const uint8_t **text, video_text_place *place)
 	for (;;)
 	{
 		cell = VIDEO_TEXT_CHARACTER(cell, *characters++);
-		if ((cell & 0xFFu) == 0u)
+		if ((cell & CELL_CHARACTER) == 0u)
 			break;
-		if ((cell & 0x80u) == 0u)
+		if ((cell & LINE_BREAK) == 0u)
 		{
 			video_text_word(*place, cell);
 			video_text_right(place);
@@ -316,7 +326,7 @@ void erase_text_lines(const uint8_t **text, video_text_place *place)
 
 	while ((character = *characters++) != 0u)
 	{
-		if ((character & 0x80u) == 0u)
+		if ((character & LINE_BREAK) == 0u)
 		{
 			video_text_word(*place, 0u);
 			video_text_right(place);
@@ -365,16 +375,16 @@ void print_formatted_text(const uint8_t *text)
 			width = (code - TEXT_WIDTH_3) / 6u;
 			break;
 		case TEXT_SKIP:
-			video_text_move(&text_position, (int8_t)next_byte(&text));
+			video_text_move(&text_position, next_signed_byte(&text));
 			break;
 		case TEXT_LONG_SKIP:
-			video_text_move(&text_position, (int16_t)next_number(&text));
+			video_text_move(&text_position, next_signed_number(&text));
 			break;
 		default:
 			return;
 		}
 		cell = VIDEO_TEXT_CHARACTER(cell, *text++);
-		while ((cell & 0xFFu) != 0u)
+		while ((cell & CELL_CHARACTER) != 0u)
 		{
 			/* a wide character: the cells that follow it in the font */
 			for (column = 1u; column < width; column++)
@@ -425,7 +435,7 @@ void erase_formatted_text(uint16_t wide_cell, const uint8_t *text)
 			width = (code - TEXT_WIDTH_3) / 6u;
 			break;
 		case TEXT_SKIP:
-			video_text_move(&text_position, (int8_t)next_byte(&text));
+			video_text_move(&text_position, next_signed_byte(&text));
 			break;
 		default:
 			return;
@@ -456,36 +466,35 @@ void draw_hex_2(uint8_t value, uint16_t attribute, video_text_place place)
 	draw_hex_digits(value, 2u, attribute, place);
 }
 
-/* Draws value's four hex digits at place (draw_hex_digits), leading zeros cleared; returns what it
-   returns. */
-uint16_t draw_hex_4(uint16_t value, uint16_t attribute, video_text_place place)
+/* Draws value's four hex digits at place (draw_hex_digits), leading zeros cleared. */
+void draw_hex_4(uint16_t value, uint16_t attribute, video_text_place place)
 {
-	return draw_hex_digits(value, 4u, attribute, place);
+	draw_hex_digits(value, 4u, attribute, place);
 }
 
 /* Unused: draws value's low 24 bits as 6 hex digits at place (draw_hex_digits). */
 void draw_hex_6(uint32_t value, uint16_t attribute, video_text_place place)
 {
-	draw_hex_digits(value & 0xFFFFFFu, 6u, attribute, place);
+	draw_hex_digits(value & LOW_24_BITS, 6u, attribute, place);
 }
 
 /* Draws value as 8 hex digits at place (draw_hex_digits), leading zeros cleared. */
 void draw_hex_8(uint32_t value, video_text_place place)
 {
-	draw_hex_digits(value, 8u, VIDEO_TEXT_STYLE(0x1C), place);
+	draw_hex_digits(value, 8u, VIDEO_TEXT_STYLE(HEX_8_STYLE), place);
 }
 
-/* Writes digit_count hex digits of value ('0'-'9', 'A'-'F') right to left into the cells from place, in
-   attribute's style; once the rest of value is 0 the leading cells are cleared to 0 (the last digit
-   is always drawn). Returns the cell of the last digit drawn, the leftmost. */
-uint16_t draw_hex_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place)
+/* Writes digit_count digits of value, 4 bits each, right to left into the cells from place, in attribute's
+   style, a digit's character hexadecimal or BCD; once the rest of value is 0 the leading cells are cleared to 0
+   (the last digit is always drawn). */
+static void draw_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place, bool bcd)
 {
 	uint16_t cell = attribute;
 
 	video_text_move(&place, digit_count);
 	do
 	{
-		cell = VIDEO_TEXT_CHARACTER(cell, VIDEO_TEXT_HEX_DIGIT(value & 0xFu));
+		cell = VIDEO_TEXT_CHARACTER(cell, bcd ? VIDEO_TEXT_DIGIT(value % 16u) : VIDEO_TEXT_HEX_DIGIT(value % 16u));
 		video_text_left(&place);
 		video_text_word(place, cell);
 		value >>= 4;
@@ -496,14 +505,19 @@ uint16_t draw_hex_digits(uint32_t value, uint32_t digit_count, uint16_t attribut
 		video_text_left(&place);
 		video_text_word(place, 0u);
 	}
-	return cell;
+}
+
+/* draw_digits in hexadecimal, '0'-'9' and 'A'-'F'. */
+void draw_hex_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place)
+{
+	draw_digits(value, digit_count, attribute, place, false);
 }
 
 /* Draws value's two BCD digits at place (draw_bcd_digits), a leading 0 cleared: the credit count of
-   draw_credit_count_now; returns what it returns. */
-uint16_t draw_credit_digits(uint8_t value, uint16_t attribute, video_text_place place)
+   draw_credit_count_now. */
+void draw_credit_digits(uint8_t value, uint16_t attribute, video_text_place place)
 {
-	return draw_bcd_digits(value, 2u, attribute, place);
+	draw_bcd_digits(value, 2u, attribute, place);
 }
 
 /* Unused: draw_bcd_digits with the 4 digits of value. */
@@ -515,7 +529,7 @@ void draw_bcd_4(uint16_t value, uint16_t attribute, video_text_place place)
 /* Unused: draw_bcd_digits with the 6 digits of value's low 24 bits. */
 void draw_bcd_6(uint32_t value, uint16_t attribute, video_text_place place)
 {
-	draw_bcd_digits(value & 0xFFFFFFu, 6u, attribute, place);
+	draw_bcd_digits(value & LOW_24_BITS, 6u, attribute, place);
 }
 
 /* Unused: draw_bcd_digits with all 8 digits of value. */
@@ -524,24 +538,8 @@ void draw_bcd_8(uint32_t value, uint16_t attribute, video_text_place place)
 	draw_bcd_digits(value, 8u, attribute, place);
 }
 
-/* draw_hex_digits for BCD: each digit's character is the digit + 1. */
-uint16_t draw_bcd_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place)
+/* draw_digits in BCD: each digit's character is the digit + 1. */
+void draw_bcd_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place)
 {
-	uint16_t cell = attribute;
-
-	video_text_move(&place, digit_count);
-	do
-	{
-		cell = VIDEO_TEXT_CHARACTER(cell, VIDEO_TEXT_DIGIT(value & 0xFu));
-		video_text_left(&place);
-		video_text_word(place, cell);
-		value >>= 4;
-		digit_count--;
-	} while (digit_count != 0u && value != 0u);
-	for (; digit_count != 0u; digit_count--)
-	{
-		video_text_left(&place);
-		video_text_word(place, 0u);
-	}
-	return cell;
+	draw_digits(value, digit_count, attribute, place, true);
 }

@@ -1,0 +1,232 @@
+# Tile sheets: which tiles make each sheet of assets/tiles (extract_assets.py), in tile order.
+# A tile's number is its place in the tile ROM, 128 bytes a 16x16 tile; 2000 to 3FFF are the second bank.
+#   TILE  sheet  PATH   # the tiles from TILE up to the next sheet line go to assets/tiles/PATH.png
+#                       (a sheet may take several stretches; the comment of its first one describes it)
+
+0000  sheet  shared/far_wall                   # the default far layer (stages 0-3, 5-7, 17, 18), part of it shared with stage 8, and the blank tile every page is cleared with
+0001  sheet  unused/tiles                      # what no tilemap the game shows puts on a layer: blank tiles and graphics nothing uses
+0005  sheet  stage_03/trap_tower               # stage 3, the trap tower, and stage 7, how to play (stage_03_tile_sets)
+009F  sheet  unused/tiles
+00C0  sheet  stage_03/trap_tower
+00C5  sheet  unused/tiles
+0100  sheet  stage_03/trap_tower
+0124  sheet  unused/tiles
+0140  sheet  stage_03/trap_tower
+015B  sheet  unused/tiles
+0180  sheet  stage_03/trap_tower
+0333  sheet  unused/tiles
+0340  sheet  stage_03/trap_tower
+035E  sheet  unused/tiles
+0380  sheet  stage_03/trap_tower
+03FD  sheet  unused/tiles
+0400  sheet  stage_03/trap_tower
+0475  sheet  unused/tiles
+0480  sheet  stage_03/trap_tower
+0489  sheet  unused/tiles
+04C0  sheet  stage_04/landslide_limbo          # stage 4, landslide limbo (stage_04_tile_sets and its far layer)
+0507  sheet  unused/tiles
+0540  sheet  stage_04/landslide_limbo
+05A7  sheet  unused/tiles
+05C0  sheet  stage_04/landslide_limbo
+0610  sheet  unused/tiles
+0640  sheet  stage_04/landslide_limbo
+0642  sheet  unused/tiles
+0680  sheet  stage_04/landslide_limbo
+06A2  sheet  unused/tiles
+06C0  sheet  map/island                        # the map between stages: the island on Eggman's monitor and his head (map_*_script)
+06DD  sheet  unused/tiles
+0700  sheet  unused/tiles                      # this stretch: pieces of a picture of Eggman, put only by unused_tiles_0700_page_00_script
+0740  sheet  shared/cloudy_horizon             # the purple horizon of clouds, shared by the opening and the ending (cloudy_horizon_script)
+07F8  sheet  unused/tiles
+0800  sheet  opening/backgrounds               # stage 6, the opening scene: the island tower, the forest and the jaws that close (stage_06_*_script)
+0860  sheet  unused/tiles
+0880  sheet  opening/backgrounds
+08D1  sheet  unused/tiles
+0900  sheet  stage_04/landslide_limbo
+0968  sheet  unused/tiles
+0980  sheet  stage_04/landslide_limbo
+09C6  sheet  unused/tiles
+0A00  sheet  stage_04/landslide_limbo
+0A43  sheet  unused/tiles
+0A80  sheet  unused/tiles                      # this stretch: sand pieces next to stage 4's
+0A85  sheet  stage_04/landslide_limbo
+0A8E  sheet  unused/tiles
+0AC0  sheet  unused/tiles                      # this stretch: more sand pieces next to stage 4's
+0B00  sheet  stage_04/landslide_limbo
+0B02  sheet  unused/tiles
+0B40  sheet  stage_04/landslide_limbo
+0B6A  sheet  unused/tiles
+0B80  sheet  stage_04/landslide_limbo
+0C00  sheet  unused/tiles
+0CC0  sheet  stage_04/landslide_limbo
+0CEA  sheet  unused/tiles
+0D00  sheet  stage_04/landslide_limbo
+0D10  sheet  unused/tiles
+0D40  sheet  stage_09/icy_isle                 # stage 9, icy isle (stage_09_tile_sets)
+0E98  sheet  unused/tiles
+0EC0  sheet  stage_09/icy_isle
+1134  sheet  unused/tiles
+1140  sheet  stage_09/icy_isle
+118F  sheet  unused/tiles
+11C0  sheet  stage_09/icy_isle
+124A  sheet  unused/tiles
+1280  sheet  stage_09/icy_isle
+12DA  sheet  unused/tiles
+1300  sheet  stage_0a/desert_dodge             # stage A, desert dodge (stage_0a_tile_sets and the dunes of its far layer)
+1468  sheet  unused/tiles
+1480  sheet  stage_0a/desert_dodge
+14BD  sheet  unused/tiles
+14C0  sheet  stage_0a/desert_dodge
+16D0  sheet  unused/tiles
+1700  sheet  stage_0a/desert_dodge
+177E  sheet  unused/tiles
+1780  sheet  stage_0a/desert_dodge
+17BE  sheet  unused/tiles
+17C0  sheet  stage_0a/desert_dodge
+1902  sheet  unused/tiles
+1940  sheet  stage_0a/desert_dodge
+1968  sheet  unused/tiles
+1980  sheet  stage_0a/desert_dodge
+1B7B  sheet  unused/tiles
+1E00  sheet  opening/backgrounds
+1EF7  sheet  unused/tiles
+1F00  sheet  map/island
+1F36  sheet  unused/tiles
+1F40  sheet  map/island
+1FA8  sheet  unused/tiles
+1FC0  sheet  map/island
+1FE1  sheet  unused/tiles
+2000  sheet  shared/far_wall
+2001  sheet  unused/tiles
+2005  sheet  stages_0b_0f/eggmans_tower        # stages B to F, Eggman's tower (stage_0b_tile_sets and their far layers)
+202E  sheet  unused/tiles
+2040  sheet  stages_0b_0f/eggmans_tower
+204B  sheet  unused/tiles
+2080  sheet  stages_0b_0f/eggmans_tower
+20BB  sheet  unused/tiles
+20C0  sheet  stages_0b_0f/eggmans_tower
+20EF  sheet  unused/tiles
+2100  sheet  stages_0b_0f/eggmans_tower
+2175  sheet  unused/tiles
+2180  sheet  stages_0b_0f/eggmans_tower
+21C9  sheet  unused/tiles
+2200  sheet  stages_0b_0f/eggmans_tower
+2263  sheet  unused/tiles
+2280  sheet  stages_0b_0f/eggmans_tower
+2326  sheet  unused/tiles
+2340  sheet  stages_0b_0f/eggmans_tower
+234A  sheet  unused/tiles
+2440  sheet  stage_00/tower_top                # stage 0, the tower top after stage 5's switch: the platform, the tower wall, the beam and the zoom out (stage_00_*_script)
+248B  sheet  unused/tiles
+24C0  sheet  stage_00/tower_top
+24F3  sheet  unused/tiles                      # this stretch: light and shade pieces next to the tower top's
+25CB  sheet  stage_00/tower_top
+2601  sheet  unused/tiles
+2640  sheet  stage_00/tower_top
+2656  sheet  unused/tiles
+2680  sheet  unused/tiles                      # this stretch: pieces next to the tower top's
+26A3  sheet  stage_00/tower_top
+26AC  sheet  unused/tiles
+26C0  sheet  unused/tiles                      # this stretch: more pieces next to the tower top's
+26F4  sheet  stage_00/tower_top
+2704  sheet  unused/tiles
+2740  sheet  shared/aerial_view                # the sky, the coast and the city seen from the tower top, shared by stage 0 and the ending
+2829  sheet  unused/tiles
+2840  sheet  shared/aerial_view
+2882  sheet  unused/tiles
+28C0  sheet  shared/aerial_view
+28C2  sheet  unused/tiles
+2900  sheet  stage_05/cage                     # stage 5, the cage the players break out of, and stage 6 (stage_05_tile_sets)
+2993  sheet  unused/tiles
+29C0  sheet  stage_00/tower_top
+2A2E  sheet  unused/tiles
+2A40  sheet  stage_00/tower_top
+2A46  sheet  unused/tiles
+2A80  sheet  stage_00/tower_top
+2A8B  sheet  unused/tiles
+2AC0  sheet  stage_00/tower_top
+2AC9  sheet  unused/tiles
+2B00  sheet  stage_00/tower_top
+2B09  sheet  unused/tiles
+2B40  sheet  stage_00/tower_top
+2B9C  sheet  unused/tiles
+2BC0  sheet  stages_0b_0f/eggmans_tower
+2C98  sheet  unused/tiles
+2CC0  sheet  stages_0b_0f/eggmans_tower
+2CCC  sheet  unused/tiles
+2D00  sheet  stages_0b_0f/eggmans_tower
+2EA1  sheet  unused/tiles
+2EC0  sheet  stages_0b_0f/eggmans_tower
+2FD5  sheet  unused/tiles
+3000  sheet  stages_0b_0f/sea                  # stages C to F, the far layer under the tower: the sea and the coast (stage_0c to 0f_far_layer_script)
+3010  sheet  unused/tiles
+3040  sheet  stages_0b_0f/eggmans_tower
+3143  sheet  unused/tiles
+3180  sheet  stages_0b_0f/sea
+319C  sheet  unused/tiles
+31C0  sheet  stages_0b_0f/eggmans_tower
+31E0  sheet  unused/tiles
+3200  sheet  stages_0b_0f/eggmans_tower
+320D  sheet  unused/tiles
+3240  sheet  stages_0b_0f/sea
+3264  sheet  unused/tiles
+3280  sheet  stage_10/wild_water_ways          # stage 10, wild water ways (stage_10_tile_sets and its far layer)
+32A0  sheet  unused/tiles
+32C0  sheet  stage_10/wild_water_ways
+32ED  sheet  unused/tiles
+3300  sheet  stage_10/wild_water_ways
+331F  sheet  unused/tiles
+3340  sheet  stage_10/wild_water_ways
+33CD  sheet  unused/tiles
+3400  sheet  stage_10/wild_water_ways
+340F  sheet  unused/tiles
+3440  sheet  stage_10/wild_water_ways
+3519  sheet  unused/tiles
+3540  sheet  stage_10/wild_water_ways
+3549  sheet  unused/tiles
+3580  sheet  stage_10/wild_water_ways
+3587  sheet  unused/tiles
+35C0  sheet  stage_10/wild_water_ways
+35E0  sheet  unused/tiles
+3600  sheet  stage_10/wild_water_ways
+362B  sheet  unused/tiles
+3640  sheet  stage_10/wild_water_ways
+364B  sheet  unused/tiles
+3680  sheet  stage_10/wild_water_ways
+368C  sheet  unused/tiles
+36C0  sheet  ending/pictures                   # the ending and its credits: Eggman in his machine, the stripes, the logo and the bars (ending_*_script)
+36E1  sheet  unused/tiles
+3700  sheet  ending/pictures
+374A  sheet  unused/tiles
+3780  sheet  ending/pictures
+3789  sheet  unused/tiles
+37C0  sheet  select_and_ranking/sonic_heads    # the repeating pattern of Sonic heads behind PLAYER SELECT, the ranking and the ending (sonic_head_pattern_script)
+37CC  sheet  unused/tiles
+3800  sheet  ending/pictures
+383E  sheet  unused/tiles
+3840  sheet  ending/pictures
+387A  sheet  unused/tiles
+3880  sheet  ending/pictures
+3882  sheet  unused/tiles
+38C0  sheet  ending/pictures
+38C2  sheet  unused/tiles
+3900  sheet  unused/tiles                      # this stretch: the WINNERS DON'T USE DRUGS screen (show_winners_dont_use_drugs_screen, never called)
+3980  sheet  unused/tiles                      # this stretch: the RECYCLE IT, DON'T TRASH IT! screen (show_recycle_it_screen, never called)
+3A00  sheet  stage_08/volcanic_vault           # stage 8, the volcanic vault (stage_08_tile_sets and its far layer)
+3A6D  sheet  unused/tiles
+3A80  sheet  stage_08/volcanic_vault
+3AB8  sheet  unused/tiles
+3AC0  sheet  stage_08/volcanic_vault
+3C68  sheet  unused/tiles
+3C80  sheet  stage_08/volcanic_vault
+3C96  sheet  unused/tiles
+3CC0  sheet  stage_08/volcanic_vault
+3D5D  sheet  unused/tiles
+3D80  sheet  shared/far_wall
+3E00  sheet  stage_08/volcanic_vault
+3E04  sheet  unused/tiles
+3E40  sheet  unused/tiles                      # this stretch: a red and white picture of Eggman's machine
+3E80  sheet  title/background                  # the title screen: the sky and the waving background (title_*_script)
+3EA4  sheet  unused/tiles
+3EC0  sheet  title/background
+3EFB  sheet  unused/tiles                      # this stretch: tiles of one flat colour, and nothing else

@@ -52,8 +52,7 @@
 +0    set ground_layer_pages[0] = 0x0200
 +0    set ground_layer_pages[1] = 0x0202
 5450  set goal_unlocked = 0xFF
-6120  set objects[88].flags_low_byte = 0x1D
-+0    set objects[88].flags = 0x1D
+6120  set objects[88].flags = 0x1D
 +0    set objects[88].animation_frame = 0x0
 +0    set objects[88].map_screen.timer = 0x1D
 6121  set objects[88].bridge_plank_height = 0x10

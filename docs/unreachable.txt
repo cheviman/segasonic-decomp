@@ -8,6 +8,7 @@
 # by definition, and symbols.txt says what each piece is. The other 625 are listed here, one line per
 # piece, by address:
 #     START-END  function  [category] evidence
+# It is about the original program: the board's memory tests (test_*, check_rom_checksums) are not in src/ any more.
 # START-END runs from the first byte of the first instruction to the last byte of the last one;
 # function is the label (symbols.txt name) the piece belongs to. Categories:
 #   H  Needs hardware the board model does not have, or a hardware fault: 114 instructions

@@ -1,9 +1,29 @@
 /*
  *    Name:        names.h
  *    Description: the game's own numbers by name: what the state keeps in players, objects and modes
+ *    Version:     0.1.0
+ *    Created:     25-12-2026
+ *    Modified:    28-12-2026
+ *    Author:      Sebastian Toyos
+ *
+ *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
  */
 #ifndef SONIC_NAMES_H
 #define SONIC_NAMES_H
+
+/* Parts of a number, and whole ones */
+#define LOW_BYTE          0xFF
+#define LOW_NIBBLE        0x0Fu
+#define HIGH_NIBBLE       0xF0u
+#define EVERY_NIBBLE      0x11111111u  /* times a colour of 4 bits: eight pixels of it */
+#define EVERY_BYTE        0x01010101u  /* times a byte: four of it */
+#define WHOLE_PIXEL       0x10000u     /* a pixel of a 16.16 place, unsigned: a place before 0 wraps */
+
+/* What the layers and the lists of pictures share */
+#define MIXER_BLEND_HIGH  0x1F00u      /* mixer_blend: blending on, the amount and the bit above */
+#define PLANE_ZOOM_FULL   512          /* video_plane_zoom: a plane at its own size */
+#define PICTURE_STEP      8            /* from a picture of a row to the next */
+#define LIST_END          0xFFFFu      /* closes a list of pictures, parts or spawns */
 
 /* A player's character */
 enum character
@@ -390,6 +410,7 @@ enum sound_id
 #define FLAG_BLINKING         0x20000000u    /* invulnerable */
 #define FLAG_SENDS_ITS_WAY    0x40000000u    /* what touches it goes its way */
 #define FLAG_IN_QUICKSAND     0x80000000u
+#define FLAG_CHASE_STARTED    0x80000000u    /* a chaser: its path has had its first frame */
 
 /* player->flags (the player's own) */
 #define PLAYER_FLAG_CUT_AT_FLOOR 0x1u    /* drawn only above the floor it sinks in */
@@ -409,7 +430,116 @@ enum sound_id
 #define SPRITE_FLIP_X         0x40u
 #define SPRITE_FLIP_Y         0x80u
 #define SPRITE_FLIPS          0xC0u
+#define SPRITE_OPAQUE         0x100u    /* its last colour is drawn too, not seen through */
 #define SPRITE_8_BITS         0x200u    /* a frame with 8 bits a pixel */
+/* what SPRITE_ANCHOR's bits say: its place is at the picture's middle but for these */
+#define SPRITE_FROM_RIGHT     0x1u    /* the place is its right edge */
+#define SPRITE_FROM_LEFT      0x2u
+#define SPRITE_FROM_BOTTOM    0x4u
+#define SPRITE_FROM_TOP       0x8u
+/* what kind of entry it makes, over the flags above: VIDEO_SPRITE_UNZOOMED and the rest (video/layer.h) */
+
+/* a clip entry (VIDEO_SPRITE_CLIP_INSIDE) keeps its rectangle in an object's members: sprite_flags holds the
+   command and the top line, clip_bottom, clip_left and clip_right the other three */
+#define CLIP_COMMAND_BITS       0xF000u
+#define CLIP_TOP_BITS           0xFFFu
+#define CLIP_EDGE_OPEN          0x7FF      /* a bottom or right edge past the screen: it cuts nothing */
+
+/* sprite_scale */
+#define SCALE_FULL            0x100    /* a picture at its own size */
+
+/* Places and speeds are in 1/65536 of a pixel: a whole number of pixels */
+#define FIXED(pixels)         ((int32_t)((pixels) * 0x10000))
+#define GRAVITY               0x6000    /* added each frame to the speed of what falls: 3/8 of a pixel */
+
+/* The height of the floor (floor_z_int) where there is none */
+#define NO_FLOOR_HEIGHT       2047    /* from this up there is no floor */
+#define PIT_FLOOR_Z           2048    /* what a floor block over a pit gives */
+#define VOLCANIC_FIRST_PART_END 16384u  /* scroll_position where the first part of STAGE_VOLCANIC_VAULT ends */
+
+#define HEALTH_UNBREAKABLE    127    /* set again every frame by what no attack breaks */
+
+/* The depth lists sprites are queued in: the back one is drawn first, the front one over everything */
+#define BUCKET_FRONT          0
+#define BUCKET_BACK           255u
+
+/* sprite_layer: the depth list of what is queued by layer, from the front */
+#define SPRITE_LAYER_FRONT    0
+
+/* sprite_palette: which colours, and over them the group its priority against the backgrounds goes by */
+#define PALETTE_COLOURS       0x1FFFu
+#define PALETTE_GROUP         0x6000u
+#define PALETTE_GROUP_1       0x2000u
+#define PALETTE_GROUP_2       0x4000u
+#define PALETTE_GROUP_3       0x6000u
+#define PALETTE_MARK          0x8000u    /* on most of the game's palettes; the picture is the same without it */
+#define PALETTE_SHADOW        0x9FFEu    /* darkens what is under it */
+#define PALETTE_SHADOW_PLAIN  0x87A0u    /* a shadow of one colour, for where nothing is darkened: on platforms, in the scenes */
+
+/* object->direction, where it is a heading: 1024 to a turn */
+#define DIRECTION_TURN        1024
+#define DIRECTION_WRAP        0x3FFu    /* & with it brings an angle back within a turn */
+#define DIRECTION_MINUS_Y     0
+#define DIRECTION_PLUS_X      256
+#define DIRECTION_PLUS_Y      512
+#define DIRECTION_MINUS_X     768
+#define DIRECTION_EIGHTH      128
+#define DIRECTION_QUARTER     256
+
+#define CHASER_SPEED_UNIT     (FIXED(1) / 16)    /* what 1 of a chaser's speed moves it in a frame */
+
+/* game->cabinet_config: how many play and whether each has a coin chute of its own */
+enum cabinet_config
+{
+	CABINET_2_PLAYERS,
+	CABINET_3_PLAYERS,
+	CABINET_2_PLAYERS_OWN_CHUTES,
+	CABINET_3_PLAYERS_OWN_CHUTES,
+	CABINET_UNUSED,                 /* the cases hold it and no setting makes it */
+};
+#define CABINET_THREE_PLAYERS_BIT  1u    /* of cabinet_config: a cabinet for three */
+
+/* the cabinet's outputs that move the seats of players 1 and 2 */
+#define SEAT_OUTPUT_1 0x4u
+#define SEAT_OUTPUT_2 0x8u
+
+#define SOUND_QUEUE_RING  32u    /* the places of game->sound_queue in use */
+
+/* scene_step of stage 6's opening scene */
+enum opening_step
+{
+	OPENING_START,
+	OPENING_SCENE,
+	OPENING_LIGHTNING_START,
+	OPENING_LIGHTNING,
+	OPENING_START_2,
+};
+
+/* game->stage. Trap Tower, Landslide Limbo, Volcanic Vault, Icy Isle, Desert Dodge and Wild Water Ways are the names
+   on their banners; the others have none and are named by what happens in them */
+enum stage
+{
+	STAGE_TOWER_TOP = 0,          /* the platform on the coast the stage 5 switch leads to */
+	STAGE_1 = 1,                  /* 1, 2, 18 and 19 have settings and no play */
+	STAGE_2 = 2,
+	STAGE_TRAP_TOWER = 3,
+	STAGE_LANDSLIDE_LIMBO = 4,
+	STAGE_CAGE = 5,               /* the cage the players break out of */
+	STAGE_OPENING = 6,            /* the first scene of a game */
+	STAGE_HOW_TO_PLAY = 7,
+	STAGE_VOLCANIC_VAULT = 8,
+	STAGE_ICY_ISLE = 9,
+	STAGE_DESERT_DODGE = 10,
+	STAGE_EGGMANS_TOWER_1 = 11,   /* Eggman and his button box, the sliding door */
+	STAGE_EGGMANS_TOWER_2 = 12,   /* the fire front */
+	STAGE_EGGMANS_TOWER_3 = 13,
+	STAGE_EGGMANS_TOWER_4 = 14,
+	STAGE_EGGMANS_TOWER_5 = 15,
+	STAGE_WILD_WATER_WAYS = 16,
+	STAGE_ESCAPE = 17,            /* the countdown, and the ending */
+	STAGE_18 = 18,
+	STAGE_19 = 19,
+};
 
 /* game->stage_init_flags: what the stage has set up already */
 #define INIT_HANDLER_SPAWNS   0x1u
@@ -419,7 +549,6 @@ enum sound_id
 #define INIT_STAGE_SELECT     0x40u
 #define INIT_STAGE_EVENTS     0x100u
 #define INIT_GROUPS           0x200u
-#define INIT_PLAYER_SUMMARY   0x800u
 #define INIT_LIGHTNING        0x1000u
 #define INIT_INTRO            0x2000u
 #define INIT_STAGE_CLEAR      0x4000u
@@ -442,6 +571,14 @@ enum sound_id
 #define INPUT_1P_JUMP   0x10000u
 #define INPUT_2P_JUMP   0x1000000u
 #define INPUT_3P_JUMP   0x40000u
+/* the bit numbers of the starts in game->inputs_pressed: the start buttons, and the players' trackball buttons that start
+   with setting_no_start_buttons */
+#define INPUT_BIT_1P_START  4u
+#define INPUT_BIT_2P_START  5u
+#define INPUT_BIT_3P_START  7u
+#define INPUT_BIT_1P_JUMP   0x10u
+#define INPUT_BIT_2P_JUMP   0x18u
+#define INPUT_BIT_3P_JUMP   0x12u
 
 /* The side of a floor block or of a ledge (player->ledge_side) */
 enum side
@@ -451,6 +588,7 @@ enum side
 	SIDE_Y_MAX = 2,
 	SIDE_X_MIN = 3,
 	SIDE_NONE = 4,
+	SIDE_Y_MIN_TOO = 5,         /* the switches take it as SIDE_Y_MIN; nothing gives it */
 };
 
 /* side_of_box: where a place lies outside a box */
@@ -470,6 +608,12 @@ enum block_type
 	BLOCK_CLIMB_SPLASH = 32,
 	BLOCK_SINKING = 34,
 	BLOCK_SINKING_TOO = 38,
+	/* a player teeters at the edge of these and never runs off, however fast */
+	BLOCK_ALWAYS_TEETERS = 18,
+	BLOCK_ALWAYS_TEETERS_2 = 24,
+	BLOCK_ALWAYS_TEETERS_3 = 25,
+	BLOCK_ALWAYS_TEETERS_4 = 35,
+	BLOCK_CARRIES_PLATFORMS = 36,    /* over it the player snaps to a flat platform's height at once */
 };
 
 /* The way the course or a mover goes, in quarter turns (direction >> 8). 4 is a full turn: each switch says as which it counts */
@@ -496,8 +640,17 @@ enum heading
 #define SCREEN_WIDTH      320
 #define SCREEN_WIDTH_WIDE 416
 #define SCREEN_HEIGHT     224
-#define MIXER_LAYER_BLENDED   0x4000u
-#define MIXER_SPRITES_BLENDED 0x8000u
+
+/* Parts of the picture, which take the colour offsets or not (colour_offset_on, colour_offset_off) */
+#define SCREEN_TEXT         0x1u
+#define SCREEN_GROUND_LAYER 0x2u
+#define SCREEN_MIDDLE_LAYER 0x4u
+#define SCREEN_FRONT_LAYER  0x8u
+#define SCREEN_FAR_LAYER    0x10u
+#define SCREEN_BITMAP       0x20u
+#define SCREEN_SPRITES      0x40u
+#define SCREEN_LAYERS       (SCREEN_GROUND_LAYER | SCREEN_MIDDLE_LAYER | SCREEN_FRONT_LAYER | SCREEN_FAR_LAYER)
+#define SCREEN_ALL          (SCREEN_TEXT | SCREEN_LAYERS | SCREEN_BITMAP | SCREEN_SPRITES)
 
 /* game->fade_kind: what a fade of the mixer's colour offsets goes from or to; -1 once it has ended */
 enum fade_kind
@@ -515,6 +668,156 @@ enum fade_step
 	FADE_STEP_RUN,
 	FADE_STEP_END,
 	FADE_STEP_SET_UP_2,
+};
+
+/* game->stage_05_switch_step; -1 once switched */
+enum stage_05_switch
+{
+	SWITCH_BLEND,
+	SWITCH_FADE_OUT,
+	SWITCH_BUILD,
+	SWITCH_FADE_IN,
+	SWITCH_BLEND_2,
+};
+
+/* game->stage_06_background_step */
+enum stage_06_background
+{
+	BACKGROUND_START,
+	BACKGROUND_FOREST,
+	BACKGROUND_DRIFT,
+	BACKGROUND_JAWS,
+	BACKGROUND_CLOSE_JAWS,
+	BACKGROUND_ISLAND_TOWER,
+	BACKGROUND_TOWER_CYCLES,
+	BACKGROUND_SHAKE,
+	BACKGROUND_START_2,
+};
+
+/* game->map_screen_step (run_map_screen) */
+enum map_screen_phase
+{
+	SCREEN_WIPE_IN,
+	SCREEN_FADE,
+	SCREEN_START_INTRO,
+	SCREEN_RUNNING,    /* while the map's objects run, as the two after it */
+	SCREEN_WIPED_OUT,
+	SCREEN_WIPING_TO_NEXT,
+	SCREEN_WIPE_IN_AGAIN
+};
+
+/* player_state_floor_8_sequence's sequence_step */
+enum floor_8_step
+{
+	FLOOR_8_START = 0,
+	FLOOR_8_WAIT_FOR_SCENE,
+	FLOOR_8_DROP,
+	FLOOR_8_FALL_IN,
+	FLOOR_8_LANDED,
+	FLOOR_8_HOP,
+	FLOOR_8_START_RIDE,
+	FLOOR_8_RIDE_TO_EDGE,
+	FLOOR_8_SINK,
+	FLOOR_8_START_SECOND_RIDE,
+	FLOOR_8_SECOND_RIDE,
+	FLOOR_8_FLOAT,
+	FLOOR_8_STRUGGLE,
+	FLOOR_8_THROWN_CLEAR,
+	FLOOR_8_FALL_OUT,
+	FLOOR_8_RECOVER,
+	FLOOR_8_LAND_WALKING,
+	FLOOR_8_RESTART
+};
+
+/* burning_boulder.state; nothing sets the last one */
+enum boulder_state
+{
+	BOULDER_DROP_IN,
+	BOULDER_LEAD,
+	BOULDER_FOLLOW,
+	BOULDER_FALL_AWAY,
+	BOULDER_WAIT_RELEASE,
+	BOULDER_ONTO_SEESAW,
+	BOULDER_DROP_IN_UNUSED,
+};
+
+/* current_player->substate while hurt (player_state_hurt) */
+enum hurt_step
+{
+	HURT_HIT = 0,
+	HURT_UNHARMED = 1,    /* knocked back without losing health */
+	HURT_FLY = 2,
+	HURT_LIE = 3,
+	HURT_HOP_UP = 4,
+	HURT_GET_UP = 5,
+	HURT_WAIT = 6,
+	HURT_SHOCK = 7,
+	HURT_SHOCKED = 8,
+	HURT_HIT_AGAIN = 9,
+};
+
+/* ...while bouncing off something (player_state_bouncing) */
+enum bounce_step
+{
+	BOUNCE_START = 0,
+	BOUNCE_OUT = 1,
+	BOUNCE_AGAIN = 2,
+	BOUNCE_LIE = 3,
+	BOUNCE_START_AGAIN = 4,
+};
+
+/* ...while falling off an edge (player_state_falling_off_edge) */
+enum edge_fall_step
+{
+	EDGE_FALL_START,
+	EDGE_FALL_FALLING,
+	EDGE_FALL_START_AGAIN,
+};
+
+/* game->goal_unlocked, but for stage 9, that counts up to 3 with it first */
+#define GOAL_UNLOCKED         0xFFu
+
+/* animation_frame before the first step is shown, or after the last: no step is on show */
+#define FRAME_NONE            0xFFu
+
+/* player->substate of a state of one step, once its first frame has run */
+#define SUBSTATE_STARTED      0xFFu
+
+/* player->control_lock while something keeps setting it: more frames than it takes */
+#define CONTROL_LOCK_LONGEST  0xFFu
+
+/* game->scene_step of a scene with no steps, once it runs */
+#define SCENE_STEP_STARTED    0xFFu
+
+/* hurt_flash_period while a hurt player does not flash */
+#define HURT_FLASH_NONE       0xFFu
+#define HURT_FLASH_FRAMES       3u      /* frames between two swaps of a hurt player's flash */
+#define HURT_FLASH_LONGEST_WAIT 127u    /* a flash timer this long stops the swapping */
+#define INVULNERABLE_FRAMES     120     /* how long a player that was hit or that restarts is left alone */
+
+/* where stage 8's ride can be boarded along x, and the height of its floor, in pixels */
+#define RIDE_BOARD_X_MIN 2656
+#define RIDE_BOARD_X_MAX 2784
+#define RIDE_FLOOR_Z     1328
+
+/* floor_attribute on a platform. 1 to 4 have a second run animation from platform_run_facings' facing on */
+enum platform_attribute
+{
+	PLATFORM_FIRST_WITH_RUN = 1,     /* it swaps between the two runs */
+	PLATFORM_LAST_WITH_RUN = 4,      /* swaps too, and a player teetering towards +y is mirrored */
+	PLATFORM_DRAWN_IN_FRONT = 5,     /* a player falling off its edge is not moved behind it */
+};
+
+/* path_request: player_paths starts each at this number plus the player's */
+enum player_path_number
+{
+	PLAYER_PATH_SCENE_WALK = 5,      /* the walk in the scene of stages 0 and 5 */
+	PLAYER_PATH_PAST_SWITCH = 14,    /* on from stage 5's switch */
+	PLAYER_PATH_INTRO = 20,          /* the intro's walk */
+	PLAYER_PATH_CARRIED_OFF = 47,    /* up to the carrier that traps it */
+	PLAYER_PATH_TOWER_WALK_IN = 77,      /* stage 11: in, up to the sliding door */
+	PLAYER_PATH_TOWER_THROUGH_DOOR = 80, /* stage 11: on through the door */
+	PLAYER_PATH_TOWER_RUN_OFF = 83,      /* stage 11: away, once the trigger is cleared */
 };
 
 #endif

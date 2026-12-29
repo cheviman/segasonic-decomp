@@ -1,9 +1,9 @@
 /**
  *    Name:        scenes/map.c
- *    Description: the map screen between stages (game mode 4): the wipe, the island map, the trail, the markers, Eggman
+ *    Description: the map screen between stages (GAME_MODE_MAP): the wipe, the island map, the trail, the markers, Eggman
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
@@ -13,17 +13,22 @@
 #define MARKERS 7    /* numbered markers */
 #define NUMBER_BADGES MARKERS    /* the first of as many number badges, after them in map_marker_layouts */
 
-/* run_map_screen's map_screen_step */
-#define MAP_ICON_MIRRORED 0x2u    /* in the map screen's timer: two frames of every four */
+#define MAP_ICON_MIRRORED 2u    /* in the map screen's timer: two frames of every four */
+#define FLIGHT_FRAMES     60    /* the stage icon's flight */
+#define TRAIL_WAIT_FRAMES 300   /* before a leg of the trail */
+#define BLINK_FRAMES      340   /* the stage's name blinks while the trail grows */
+#define NO_MARKER         (-1)  /* in stage_map_markers */
+#define GESTURE_HIT       7     /* of map_eggman_gesture_frames: the one with the hit sound */
+#define PICTURE_STRIDE    8     /* from one of Eggman's pictures to the next */
+#define GROUND_PAGES      0x101u    /* a ground layer page entry: page 1 in both its halves */
 
-enum map_screen_phase
-{
-	SCREEN_WIPE_IN,
-	SCREEN_FADE,
-	SCREEN_START_INTRO,
-	SCREEN_RUNNING,    /* to 5, while the map's objects run */
-	SCREEN_WIPE_IN_AGAIN = 6
-};
+/* the window wipe: the pages of the black frame, what fills them and the window's size */
+#define WIPE_FIRST_PAGE   56u
+#define WIPE_PAGES        56u
+#define WIPE_PIXELS       0x1111u    /* two pixels of the frame's colour */
+#define WIPE_WIDTH        256
+#define WIPE_HEIGHT       128
+#define WIPE_EDGES        4
 
 /* map_intro_update's steps */
 enum map_intro_phase
@@ -67,26 +72,45 @@ enum map_eggman_phase
 	EGGMAN_APPEAR_2
 };
 
-/* the speed, in 16.16, that takes from to 'to' in 60 frames */
+/* map_eggman.sound_step: which of his two sounds have played */
+enum map_eggman_sound
+{
+	EGGMAN_SOUND_NONE,
+	EGGMAN_SOUND_HELD,    /* the held pose's */
+	EGGMAN_SOUND_LAST
+};
+
+#define EGGMAN_HAND_FRAMES  6    /* pictures of his hands' puffs */
+
+/* the colours of what the map draws */
+#define PALETTE_STAGE_ICON          0x6B0u
+#define PALETTE_STAGE_ICON_LEAVING  0x1130u
+#define PALETTE_FLIPPING_ICON       0x6C0u
+#define PALETTE_EGGMAN_HANDS        0x690u
+#define PALETTE_EGGMAN              0x680u
+#define PALETTE_TRAIL_DOT           0x660u
+
+/* the speed, in 16.16, that takes from to 'to' in FLIGHT_FRAMES */
 static int32_t flight_step(int to, int16_t from)
 {
-	return (int32_t)((uint32_t)(to - (uint16_t)from) << 16) / 60;
+	return FIXED(to - from) / FLIGHT_FRAMES;
 }
 
-/* the mixer's blend bit on all the layers */
-static void blend_map_layers(void)
+/* the screen x the flight or the trail has reached */
+static int flown_x(const struct object *screen)
 {
-	game->mixer_text_blend |= 0x4000u;
-	game->mixer_ground_layer_blend |= 0x4000u;
-	game->mixer_middle_layer_blend |= 0x4000u;
-	game->mixer_front_layer_blend |= 0x4000u;
-	game->mixer_far_layer_blend |= 0x4000u;
-	game->mixer_bitmap_blend |= 0x4000u;
+	return screen->map_screen.offset_x_int + screen->map_screen.base_x;
 }
 
-/* Game mode 4, the map screen, by map_screen_step: the window wipe in around the stage
+/* and its screen y */
+static int flown_y(const struct object *screen)
+{
+	return screen->map_screen.offset_y_int + screen->map_screen.base_y;
+}
+
+/* GAME_MODE_MAP, the map screen, by map_screen_step: the window wipe in around the stage
    (map_wipe_in_windows), the fade, then map_intro_update is spawned and the step waits while the map's
-   objects run. Its caller (game_mode_map) starts the next stage at step 5. */
+   objects run. Its caller (game_mode_map) starts the next stage at SCREEN_WIPING_TO_NEXT. */
 void run_map_screen(void)
 {
 	const struct wipe_window *windows = map_wipe_in_windows;
@@ -119,12 +143,11 @@ void run_map_screen(void)
 		}
 		return;
 	case SCREEN_RUNNING:
-	case SCREEN_RUNNING + 1:
-	case SCREEN_RUNNING + 2:
+	case SCREEN_WIPED_OUT:
+	case SCREEN_WIPING_TO_NEXT:
 		return;
 	}
-	blend_map_layers();
-	game->mixer_sprite_control |= 0x8000u;
+	colour_offset_on(SCREEN_ALL);
 	game->fade_kind = FADE_TO_BLACK;
 	game->fade_speed = 1;
 	game->window_wipe_closing = 0;
@@ -132,7 +155,7 @@ void run_map_screen(void)
 	game->map_screen_step++;
 }
 
-/* Unused: a step of run_map_screen that its jump table does not list: update_screen_wipe until the four
+/* Unused: a step run_map_screen never takes: update_screen_wipe until the four
    edges are done (all four in place), then map_screen_step + 1. */
 void run_map_screen_wait_for_wipe(void)
 {
@@ -156,19 +179,18 @@ static void load_island_map(void)
 	game->vblank_copy_count = 0;
 	load_palette_list(tile_bank_0_palette_list);
 	run_layer_script(map_monitor_script);
-	game->front_layer_scroll_x = 0;
-	game->front_layer_scroll_y = 0;
+	game->front_layer_scroll_x_int = 0;
+	game->front_layer_scroll_y_int = 0;
 	run_layer_script(map_eggman_head_script);
-	game->ground_layer_pages[0] = 0x101;
-	game->ground_layer_pages[1] = 0x101;
+	game->ground_layer_pages[0] = GROUND_PAGES;
+	game->ground_layer_pages[1] = GROUND_PAGES;
 	game->front_layer_pages[0] = 0;
 	game->front_layer_pages[1] = 0;
 	game->fade_kind = FADE_FROM_BLACK;
 	game->fade_speed = 1;
 	game->fade_step = FADE_STEP_SET_UP;
 	current_object->animation_frame++;
-	game->mixer_ground_layer_blend |= 0x4000u;
-	game->mixer_far_layer_blend |= 0x4000u;
+	colour_offset_on(SCREEN_GROUND_LAYER | SCREEN_FAR_LAYER);
 	update_fade();
 }
 
@@ -187,27 +209,20 @@ static void fade_in_markers(void)
 	screen = allocate_object_outside_loop();
 	if (screen == NULL)
 		return;
-	game->mixer_ground_layer_blend &= 0xBFFF;
-	game->mixer_middle_layer_blend &= 0xBFFF;
+	colour_offset_off(SCREEN_GROUND_LAYER | SCREEN_MIDDLE_LAYER);
 	screen->handler = map_screen_update;
-	screen->map_screen.base_x = (current_object->map_screen.offset_x >> 16) + current_object->map_screen.base_x;
-	screen->map_screen.base_y = (current_object->map_screen.offset_y >> 16) + current_object->map_screen.base_y;
+	screen->map_screen.base_x = flown_x(current_object);
+	screen->map_screen.base_y = flown_y(current_object);
 	screen->sprite_frame = game->map_stage_icon;
-	screen->sprite_palette = 0x6B0u;
-	screen->sprite_scale = 0x100;
+	screen->sprite_palette = PALETTE_STAGE_ICON;
+	screen->sprite_scale = SCALE_FULL;
 	screen->sprite_layer = 1;
 	screen->screen_x = 32;
 	screen->screen_y = 16;
-	screen->sprite_flags = SPRITE_ANCHOR_HANGING | 0x100u;
+	screen->sprite_flags = SPRITE_ANCHOR_HANGING | SPRITE_OPAQUE;
 	screen->animation_frame = ICON_START;
 	screen->map_screen.timer = 0;
-	/* the original leaves these out, and a stage without a trail starts none here: its dot stays off the screen. The
-	   blink of the stage's badge and the icon's flip start at what the last object there had as the high part of
-	   its floor's height */
 	screen->map_screen.trail_done = stage_map_trails[game->stage] == NULL ? -1 : 0;
-	screen->map_screen.offset_y = 0x7D600000;
-	screen->map_screen.marker_blink_count = (uint8_t)(screen->floor_z_int >> 8);
-	screen->map_screen.blink_phase = (int8_t)(screen->previous_floor_z_int >> 8);
 	current_object->animation_frame++;
 	draw_map_stage_markers();
 	draw_map_trail_dot();
@@ -224,7 +239,7 @@ void map_intro_update(void)
 		current_object->animation_frame += INTRO_LOAD - INTRO_START;
 		current_object->map_screen.timer++;
 		if (current_object->map_screen.timer >= 30)
-			game->map_screen_active = 0xFF;
+			game->map_screen_active = true;
 		return;
 	case INTRO_UNUSED:
 		current_object->animation_frame++;
@@ -232,7 +247,7 @@ void map_intro_update(void)
 	case INTRO_AIM:
 		current_object->map_screen.step_x = flight_step(32, current_object->map_screen.base_x);
 		current_object->map_screen.step_y = flight_step(16, current_object->map_screen.base_y);
-		current_object->map_screen.timer = 60;
+		current_object->map_screen.timer = FLIGHT_FRAMES;
 		video_planes_hide(VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_BITMAP);
 		video_backdrop_colour(0);
 		current_object->animation_frame++;
@@ -258,35 +273,35 @@ void map_intro_update(void)
 	}
 }
 
-/* the stage's icon, every other call sprite 0x6538 in its place */
+/* the stage's icon, every other call a blank in its place */
 static void set_blinking_stage_icon(void)
 {
 	current_object->sprite_frame = game->map_stage_icon;
 	current_object->map_screen.blink_phase++;
 	current_object->map_screen.blink_phase &= 1;
 	if (current_object->map_screen.blink_phase == 0)
-		current_object->sprite_frame = 0x6538u;
+		current_object->sprite_frame = PICTURE_MAP_STAGE_PICTURES_BLINK_BLANK;
 }
 
 /* queues the current object's frame as the stage's icon at x, y */
 static void queue_stage_icon(uint16_t palette, int16_t x, int16_t y)
 {
 	current_object->sprite_palette = palette;
-	current_object->sprite_scale = 0x100;
+	current_object->sprite_scale = SCALE_FULL;
 	current_object->sprite_layer = 1u;
 	current_object->screen_x = x;
 	current_object->screen_y = y;
-	current_object->sprite_flags = SPRITE_ANCHOR_HANGING | 0x100u;
-	queue_sprite_in_layer();
+	current_object->sprite_flags = SPRITE_ANCHOR_HANGING | SPRITE_OPAQUE;
+	queue_sprite_in_layer(current_object);
 }
 
 /* The stage icon's flight: offset + step each frame, timer - 1 (the caller's animation_frame + 1 at 0),
-   drawn at base + offset blinking with sprite 0x6538 every other frame (palette 0x6B0, layer 1). At
+   drawn at base + offset blinking with a blank every other frame (layer 1). At
    48,16 it stays put and only blinks. */
 void move_map_stage_icon(void)
 {
-	uint16_t icon_x = (current_object->map_screen.offset_x >> 16) + current_object->map_screen.base_x;
-	uint16_t icon_y = (current_object->map_screen.offset_y >> 16) + current_object->map_screen.base_y;
+	uint16_t icon_x = flown_x(current_object);
+	uint16_t icon_y = flown_y(current_object);
 
 	if (icon_x != 48 || icon_y != 16)
 	{
@@ -295,15 +310,15 @@ void move_map_stage_icon(void)
 			current_object->animation_frame++;
 		current_object->map_screen.offset_x += current_object->map_screen.step_x;
 		current_object->map_screen.offset_y += current_object->map_screen.step_y;
-		icon_x = (current_object->map_screen.offset_x >> 16) + current_object->map_screen.base_x;
-		icon_y = (current_object->map_screen.offset_y >> 16) + current_object->map_screen.base_y;
+		icon_x = flown_x(current_object);
+		icon_y = flown_y(current_object);
 	}
 	set_blinking_stage_icon();
-	queue_stage_icon(0x6B0u, icon_x, icon_y);
+	queue_stage_icon(PALETTE_STAGE_ICON, icon_x, icon_y);
 }
 
 /* draw_map_stage_markers, then start_map_trail and draw_map_trail_dot: the markers with the trail's
-   first dot, the trail starting over at every call (map_intro_update's fade-in). */
+   first dot, the trail starting over at every call. */
 void draw_map_markers_and_trail(void)
 {
 	draw_map_stage_markers();
@@ -311,31 +326,31 @@ void draw_map_markers_and_trail(void)
 	draw_map_trail_dot();
 }
 
-/* map_screen_update's icon while the trail is shown: sprite 0x65C8, palette 0x6C0 at 32,16, layer 0,
-   flipping: blink_phase cycles 0-2; mirrored while its flags say so, else upside down
-   on two of the three phases. */
+/* map_screen_update's icon while the trail is shown: a static picture at 32,16, layer 0,
+   flipping: blink_phase cycles 0-2; mirrored while timer has MAP_ICON_MIRRORED, else upside down
+   on the third phase. */
 static void draw_flipping_icon(void)
 {
-	current_object->sprite_frame = 0x65C8u;
-	current_object->sprite_palette = 0x6C0u;
+	current_object->sprite_frame = PICTURE_MAP_STAGE_PICTURES_FLIP_STATIC;
+	current_object->sprite_palette = PALETTE_FLIPPING_ICON;
 	current_object->screen_x = 32;
 	current_object->screen_y = 16;
 	current_object->sprite_layer = 0u;
-	current_object->sprite_flags = SPRITE_ANCHOR_HANGING | 0x100u;
+	current_object->sprite_flags = SPRITE_ANCHOR_HANGING | SPRITE_OPAQUE;
 	current_object->map_screen.blink_phase++;
 	if (current_object->map_screen.blink_phase >= 3)
 		current_object->map_screen.blink_phase = 0;
-	if (((uint16_t)current_object->map_screen.timer & MAP_ICON_MIRRORED) != 0)
+	if ((current_object->map_screen.timer & MAP_ICON_MIRRORED) != 0)
 		current_object->sprite_flags |= SPRITE_FLIP_X;
 	else if ((current_object->map_screen.blink_phase & 2) != 0)
 		current_object->sprite_flags |= SPRITE_FLIP_Y;
-	queue_sprite_in_layer();
+	queue_sprite_in_layer(current_object);
 }
 
 /* Unused: the flipping icon alone at full size, timer counting down. */
 void map_screen_draw_flipping_icon(void)
 {
-	current_object->sprite_scale = 0x100;
+	current_object->sprite_scale = SCALE_FULL;
 	current_object->map_screen.timer--;
 	draw_flipping_icon();
 }
@@ -351,9 +366,9 @@ static void wipe_out_of_map(void)
 	current_object->map_screen.base_x = 32;
 	current_object->map_screen.base_y = 16;
 	set_blinking_stage_icon();
-	queue_stage_icon(0x1130u, current_object->map_screen.base_x, current_object->map_screen.base_y);
+	queue_stage_icon(PALETTE_STAGE_ICON_LEAVING, current_object->map_screen.base_x, current_object->map_screen.base_y);
 	current_object->animation_frame++;
-	current_object->map_screen.timer = 60;
+	current_object->map_screen.timer = FLIGHT_FRAMES;
 }
 
 /* 60 frames, then until the wipe is done. */
@@ -368,25 +383,25 @@ static void wait_for_map_wipe(void)
 		current_object->map_screen.timer--;
 	}
 	set_blinking_stage_icon();
-	queue_stage_icon(0x6B0u, current_object->map_screen.base_x, current_object->map_screen.base_y);
+	queue_stage_icon(PALETTE_STAGE_ICON, current_object->map_screen.base_x, current_object->map_screen.base_y);
 }
 
 /* The next stage's icon sets off for its marker (map_stage_positions). */
 static void aim_at_next_marker(void)
 {
-	const struct map_icon_position *positions = map_stage_positions;
-	static const struct map_icon_position NO_MARKER = { 0xF300u, 0xFF02u };    /* past the table: far off the screen, which it crosses as the places wrap round */
-	const uint8_t marker = stage_map_markers[game->stage];
-	const struct map_icon_position *target = marker != 0xFFu ? &positions[marker] : &NO_MARKER;
+	/* a stage with no marker keeps its icon where it is */
+	const struct map_icon_position in_place = { current_object->map_screen.base_x, current_object->map_screen.base_y };
+	const int8_t marker = stage_map_markers[game->stage];
+	const struct map_icon_position *target = marker != NO_MARKER ? &map_stage_positions[marker] : &in_place;
 
 	video_planes_hide(VIDEO_PLANE_0 | VIDEO_PLANE_1 | VIDEO_PLANE_2 | VIDEO_PLANE_3 | VIDEO_PLANE_BITMAP);
 	set_blinking_stage_icon();
-	queue_stage_icon(0x6B0u, current_object->map_screen.base_x, current_object->map_screen.base_y);
+	queue_stage_icon(PALETTE_STAGE_ICON, current_object->map_screen.base_x, current_object->map_screen.base_y);
 	current_object->map_screen.target_x = target->x;
 	current_object->map_screen.target_y = target->y;
 	current_object->map_screen.step_x = flight_step(target->x, current_object->map_screen.base_x);
 	current_object->map_screen.step_y = flight_step(target->y, current_object->map_screen.base_y);
-	current_object->map_screen.timer = 60;
+	current_object->map_screen.timer = FLIGHT_FRAMES;
 	current_object->animation_frame++;
 }
 
@@ -401,12 +416,12 @@ static void wipe_to_next_stage(void)
 	current_object->sprite_frame = game->map_stage_icon;
 	current_object->map_screen.blink_phase++;
 	current_object->map_screen.blink_phase &= 1;
-	/* the marker's count, not blink_phase as elsewhere */
-	if ((uint8_t)current_object->map_screen.marker_blink_count == 0)
-		current_object->sprite_frame = 0x6538u;
-	queue_stage_icon(0x6B0u, current_object->map_screen.target_x, current_object->map_screen.target_y);
+	/* the marker's count, not blink_phase as elsewhere: blank once every 256 */
+	if (current_object->map_screen.marker_blink_count % 256 == 0)
+		current_object->sprite_frame = PICTURE_MAP_STAGE_PICTURES_BLINK_BLANK;
+	queue_stage_icon(PALETTE_STAGE_ICON, current_object->map_screen.target_x, current_object->map_screen.target_y);
 	current_object->animation_frame++;
-	game->map_screen_step = 5;
+	game->map_screen_step = SCREEN_WIPING_TO_NEXT;
 }
 
 /* map_eggman_update starts beside the icon; with no object free it is tried again next frame. */
@@ -418,28 +433,35 @@ static void spawn_map_eggman(void)
 		return;
 	eggman->handler = map_eggman_update;
 	eggman->animation_frame = EGGMAN_APPEAR;
-	eggman->map_eggman.sound_step = 0;
+	eggman->map_eggman.sound_step = EGGMAN_SOUND_NONE;
 	current_object->animation_frame++;
 	current_object->map_screen.timer = 1;
+}
+
+/* The next leg of the trail: the wait before the one after it, and the blinking of the stage's name. */
+static void begin_trail_leg(void)
+{
+	current_object->map_screen.timer = TRAIL_WAIT_FRAMES;
+	current_object->map_screen.blink_frames = BLINK_FRAMES;
+	current_object->animation_frame++;
+	start_map_trail();
 }
 
 /* The markers and the trail so far, until the wait is over: the next leg of the trail starts. */
 static void wait_with_markers(void)
 {
 	draw_map_markers_and_trail();
-	object_cursor->map_screen.timer--;
-	if (object_cursor->map_screen.timer <= 0)
-	{
-		object_cursor->map_screen.timer = 300;
-		object_cursor->map_screen.blink_frames = 340;
-		object_cursor->animation_frame++;
-		start_map_trail();
-	}
+	current_object->map_screen.timer--;
+	if (current_object->map_screen.timer <= 0)
+		begin_trail_leg();
 }
 
-/* The trail grows while the stage's name blinks; 40 more frames of flipping icon follow. */
+/* The trail grows while the stage's name blinks; 40 more frames of flipping icon follow. A stage with
+   neither marker nor trail never gets past here: a bug kept. */
 static void follow_map_trail(void)
 {
+	if (stage_map_markers[game->stage] == NO_MARKER && !current_object->map_screen.dot_shown)
+		return;
 	draw_map_stage_markers();
 	draw_map_trail_dot();
 	if (current_object->map_screen.blink_frames != 0 && current_object->map_screen.trail_done < 0)
@@ -459,18 +481,13 @@ static void flip_map_icon(void)
 {
 	current_object->map_screen.timer--;
 	if (current_object->map_screen.timer == 0)
-	{
-		current_object->map_screen.timer = 300;
-		current_object->map_screen.blink_frames = 340;
-		current_object->animation_frame++;
-		start_map_trail();
-	}
+		begin_trail_leg();
 	draw_flipping_icon();
 }
 
 /* The map's icon, by animation_frame: spawns map_eggman_update; the markers; the trail to the next
    stage while the stage name blinks; the icon flipping 40 frames; a wipe (map_screen_step + 1); the next
-   stage's icon flying to its marker; the last wipe, map_screen_step = 5, then ICON_HOLD for good
+   stage's icon flying to its marker; the last wipe, map_screen_step = SCREEN_WIPING_TO_NEXT, then ICON_HOLD for good
    (ICON_WIPE_END is never reached). */
 void map_screen_update(void)
 {
@@ -482,7 +499,7 @@ void map_screen_update(void)
 		return;
 	case ICON_WAIT:
 		current_object->map_screen.timer--;
-		if ((uint8_t)current_object->map_screen.timer == 0)
+		if (current_object->map_screen.timer == 0)
 		{
 			current_object->map_screen.timer = 100;
 			current_object->animation_frame++;
@@ -539,7 +556,6 @@ static void start_map_eggman_gestures(void)
 	current_object->map_eggman.timer = 390;
 	current_object->map_eggman.pose = 0;
 	current_object->map_eggman.gesture_list = map_eggman_gesture_frames;
-	current_object->map_eggman.unused_step = 0;
 }
 
 /* The gestures of map_eggman_gesture_frames, one every 4 frames (pose is the place in the list), a hit
@@ -550,40 +566,35 @@ static void gesture_map_eggman(void)
 
 	for (;;)
 	{
-		if ((uint8_t)current_object->map_eggman.gesture_list[current_object->map_eggman.pose] == 7)
+		if (current_object->map_eggman.gesture_list[current_object->map_eggman.pose] == GESTURE_HIT)
 			queue_sound(SOUND_HIT);
 		gesture = current_object->map_eggman.gesture_list[current_object->map_eggman.pose];
 		if (gesture >= 0)
 			break;
 		current_object->map_eggman.pose--;
 	}
-	current_object->sprite_frame = (gesture - 1) * 8 + 0x5760;
+	current_object->sprite_frame = (gesture - 1) * PICTURE_STRIDE + PICTURE_MAP_EGGMAN_IDLE;
 	draw_map_eggman();
-	if ((current_object->map_eggman.timer & 3) == 3)
-	{
+	if (current_object->map_eggman.timer % 4 == 3)
 		current_object->map_eggman.pose++;
-		current_object->map_eggman.unused_step++;
-		if (current_object->map_eggman.unused_step == 7)
-			current_object->map_eggman.unused_step = 0;
-	}
 }
 
 /* The last pose, held (stage_map_sounds_2), then a loop (stage_map_sounds_3); gone at map_screen_step
-   4. In stage 9 the count that would stop the voices only reaches 1. */
+   SCREEN_WIPED_OUT. In Icy Isle the count that would stop the voices only reaches 1. */
 static void pose_map_eggman(void)
 {
-	if (game->map_screen_step == 4)
+	if (game->map_screen_step == SCREEN_WIPED_OUT)
 	{
 		delete_current_object();
 		return;
 	}
 	current_object->map_eggman.timer--;
-	current_object->sprite_frame = 0x57C8 + current_object->map_eggman.pose * 8;
+	current_object->sprite_frame = PICTURE_MAP_EGGMAN_TURN_AROUND + current_object->map_eggman.pose * PICTURE_STRIDE;
 	if (current_object->map_eggman.timer == 0)
 	{
 		current_object->map_eggman.pose++;
 		current_object->map_eggman.timer = 3;
-		if ((int8_t)current_object->map_eggman.pose < 4)
+		if (current_object->map_eggman.pose < 4)
 		{
 			draw_map_eggman();
 			return;
@@ -591,9 +602,9 @@ static void pose_map_eggman(void)
 	}
 	if (current_object->map_eggman.hold_frames != 0)
 	{
-		if (current_object->map_eggman.sound_step == 0)
+		if (current_object->map_eggman.sound_step == EGGMAN_SOUND_NONE)
 		{
-			current_object->map_eggman.sound_step = 1;
+			current_object->map_eggman.sound_step = EGGMAN_SOUND_HELD;
 			queue_sound(stage_map_sounds_2[game->stage]);
 		}
 		current_object->map_eggman.pose = 3;
@@ -601,14 +612,14 @@ static void pose_map_eggman(void)
 		draw_map_eggman();
 		return;
 	}
-	if (current_object->map_eggman.sound_step == 1)
+	if (current_object->map_eggman.sound_step == EGGMAN_SOUND_HELD)
 	{
-		current_object->map_eggman.sound_step = 2;
+		current_object->map_eggman.sound_step = EGGMAN_SOUND_LAST;
 		queue_sound(stage_map_sounds_3[game->stage]);
-		if (game->stage == 9)
+		if (game->stage == STAGE_ICY_ISLE)
 		{
 			game->map_stage_09_sound_count++;
-			if ((int8_t)game->map_stage_09_sound_count >= 90)
+			if (game->map_stage_09_sound_count >= 90)
 			{
 				game->map_stage_09_sound_count = 90;
 				queue_sound(SOUND_STOP_VOICES);
@@ -631,7 +642,7 @@ void map_eggman_update(void)
 	{
 	case EGGMAN_APPEAR:
 	case EGGMAN_APPEAR_2:
-		current_object->sprite_frame = 0x5760u;
+		current_object->sprite_frame = PICTURE_MAP_EGGMAN_IDLE;
 		draw_map_eggman();
 		current_object->map_eggman.timer = 60;
 		current_object->animation_frame++;
@@ -641,7 +652,7 @@ void map_eggman_update(void)
 	case EGGMAN_BEFORE:
 		if (--current_object->map_eggman.timer == 0)
 			start_map_eggman_gestures();
-		current_object->sprite_frame = 0x5760u;
+		current_object->sprite_frame = PICTURE_MAP_EGGMAN_IDLE;
 		draw_map_eggman();
 		return;
 	case EGGMAN_GESTURES:
@@ -661,215 +672,204 @@ void map_eggman_update(void)
 	}
 }
 
-/* Eggman's hands on the map: for timer (240) frames, sprite 0x5798 + 8 * frame_step (0-5, a step every
-   4 frames), palette 0x690, layer 0, at 183,155; then the object stays without drawing. */
+/* Eggman's hands on the map: for timer (240) frames, their puffs by frame_step (0-5, a step every
+   4 frames), layer 0, at 183,155; then the object stays without drawing. */
 void map_eggman_hands_update(void)
 {
 	if (current_object->map_eggman_hands.timer == 0)
 		return;
 	current_object->map_eggman_hands.timer--;
-	current_object->sprite_frame = current_object->map_eggman_hands.frame_step * 8 + 0x5798;
-	current_object->sprite_palette = 0x690u;
-	current_object->sprite_scale = 0x100;
+	current_object->sprite_frame = current_object->map_eggman_hands.frame_step * PICTURE_STRIDE + PICTURE_MAP_EGGMAN_PUFFS;
+	current_object->sprite_palette = PALETTE_EGGMAN_HANDS;
+	current_object->sprite_scale = SCALE_FULL;
 	current_object->sprite_layer = 0;
 	current_object->screen_x = 183;
 	current_object->screen_y = 155;
-	current_object->sprite_flags = 7;
-	queue_sprite_in_layer();
-	if ((current_object->map_eggman_hands.timer & 3) == 3)
+	current_object->sprite_flags = SPRITE_FROM_RIGHT | SPRITE_FROM_LEFT | SPRITE_FROM_BOTTOM;
+	queue_sprite_in_layer(current_object);
+	if (current_object->map_eggman_hands.timer % 4 == 3)
 	{
-		current_object->kind++;
 		current_object->map_eggman_hands.frame_step++;
-		if (current_object->map_eggman_hands.frame_step == 6)
+		if (current_object->map_eggman_hands.frame_step == EGGMAN_HAND_FRAMES)
 			current_object->map_eggman_hands.frame_step = 0;
 	}
 }
 
-/* Unused: sprite 0x5760 (the pose before the gestures), then draw_map_eggman. */
+/* Unused: the pose before the gestures, then draw_map_eggman. */
 void map_eggman_draw_plain(void)
 {
-	current_object->sprite_frame = 0x5760u;
+	current_object->sprite_frame = PICTURE_MAP_EGGMAN_IDLE;
 	draw_map_eggman();
 }
 
-/* Queues the map's Eggman with the sprite_frame it was given: palette 0x680, full size, layer 1, at
+/* Queues the map's Eggman with the sprite_frame it was given: full size, layer 1, at
    183,223. */
 void draw_map_eggman(void)
 {
-	current_object->sprite_palette = 0x680u;
-	current_object->sprite_scale = 0x100;
+	current_object->sprite_palette = PALETTE_EGGMAN;
+	current_object->sprite_scale = SCALE_FULL;
 	current_object->sprite_layer = 1u;
 	current_object->screen_x = 183;
 	current_object->screen_y = 223;
-	current_object->sprite_flags = 0x107u;
-	queue_sprite_in_layer();
+	current_object->sprite_flags = SPRITE_OPAQUE | SPRITE_FROM_RIGHT | SPRITE_FROM_LEFT | SPRITE_FROM_BOTTOM;
+	queue_sprite_in_layer(current_object);
 }
 
-/* Starts the trail of stage_map_trails[stage] on the current object: the frames per segment, then
-   next_map_trail_segment from its first point. A stage without a trail only sets trail_done. */
+/* Starts the trail of stage_map_trails[stage] on the map screen's object: the frames per segment, then
+   next_map_trail_segment from its first point. A stage without a trail has no dot, and its
+   trail is done from the start. */
 void start_map_trail(void)
 {
 	const struct map_trail *trail = stage_map_trails[game->stage];
 
 	current_object->map_screen.trail_done = trail == NULL ? -1 : 0;
+	current_object->map_screen.dot_shown = trail != NULL;
 	if (trail == NULL)
-	{
-		/* its dot stays off the screen */
-		current_object->map_screen.base_x = -0xB80;
-		current_object->map_screen.base_y = -0x1000;
-		current_object->map_screen.offset_x = 0;
-		current_object->map_screen.offset_y = 0;
 		return;
-	}
 	current_object->map_screen.segment_frames = trail->segment_frames;
 	current_object->map_screen.segment_timer = trail->segment_frames;
-	next_map_trail_segment(trail->points);
+	next_map_trail_segment(current_object, trail->points);
 }
 
 /* a segment's step a frame, in 16.16, from one coordinate to the other */
-static uint32_t trail_step(int16_t from, int16_t to, uint32_t frames)
+static int32_t trail_step(int16_t from, int16_t to, uint32_t frames)
 {
-	return divide_s32((uint32_t)((uint16_t)from - (uint16_t)to) << 16, frames);
+	return divide_s32(FIXED(from - to), frames);
 }
 
 /* Starts the trail's next segment, from the point at trail_point to the one after it (next_trail_point):
    base = start, target = end, steps = (base - target) / segment_frames, offsets 0. A negative end x is
    the trail's end: trail_done = -1. */
-void next_map_trail_segment(const struct screen_point *trail_point)
+void next_map_trail_segment(struct object *object, const struct screen_point *trail_point)
 {
 	const struct screen_point *end = trail_point + 1;
 	uint32_t segment_frames = 0;
 
-	current_object->map_screen.next_trail_point = end;
+	object->map_screen.next_trail_point = end;
 	if (end->x < 0)
 	{
-		current_object->map_screen.trail_done = -1;
+		object->map_screen.trail_done = -1;
 		return;
 	}
-	current_object->map_screen.base_x = trail_point->x;
-	current_object->map_screen.base_y = trail_point->y;
-	current_object->map_screen.target_x = end->x;
-	current_object->map_screen.target_y = end->y;
-	segment_frames = current_object->map_screen.segment_frames;
-	current_object->map_screen.step_x = trail_step(current_object->map_screen.base_x, current_object->map_screen.target_x, segment_frames);
-	current_object->map_screen.step_y = trail_step(current_object->map_screen.base_y, current_object->map_screen.target_y, segment_frames);
-	current_object->map_screen.offset_x = 0;
-	current_object->map_screen.offset_y = 0;
+	object->map_screen.base_x = trail_point->x;
+	object->map_screen.base_y = trail_point->y;
+	object->map_screen.target_x = end->x;
+	object->map_screen.target_y = end->y;
+	segment_frames = object->map_screen.segment_frames;
+	object->map_screen.step_x = trail_step(object->map_screen.base_x, object->map_screen.target_x, segment_frames);
+	object->map_screen.step_y = trail_step(object->map_screen.base_y, object->map_screen.target_y, segment_frames);
+	object->map_screen.offset_x = 0;
+	object->map_screen.offset_y = 0;
 }
 
-/* Draws the trail's dot for object_cursor at base + offset, moving it one step along the segment while
-   trail_done is clear (sprite 0x64E0, palette 0x660, layer 1, through a piece taken and freed
+/* Once the trail has started, draws its dot at base + offset, moving it one step along the
+   segment while trail_done is clear (layer 1, through a piece taken and freed
    again); when segment_timer runs out, the next segment (next_map_trail_segment). */
 void draw_map_trail_dot(void)
 {
-	struct object *dot = allocate_piece();
+	struct object *dot = NULL;
 
-	current_object = dot;
+	if (!current_object->map_screen.dot_shown)
+		return;
+	dot = allocate_piece();
 	game->screen_sprite_block = dot;
-	if (object_cursor->map_screen.trail_done >= 0)
+	if (current_object->map_screen.trail_done >= 0)
 	{
-		object_cursor->map_screen.offset_x = (uint32_t)object_cursor->map_screen.offset_x - object_cursor->map_screen.step_x;
-		object_cursor->map_screen.offset_y = (uint32_t)object_cursor->map_screen.offset_y - object_cursor->map_screen.step_y;
+		current_object->map_screen.offset_x -= current_object->map_screen.step_x;
+		current_object->map_screen.offset_y -= current_object->map_screen.step_y;
 	}
-	current_object->screen_x = (object_cursor->map_screen.offset_x >> 16) + object_cursor->map_screen.base_x;
-	current_object->screen_y = (object_cursor->map_screen.offset_y >> 16) + object_cursor->map_screen.base_y;
-	current_object->sprite_layer = 1;
-	current_object->sprite_scale = 0x100;
-	current_object->sprite_flags = 0;
-	current_object->sprite_frame = 0x64E0u;
-	current_object->sprite_palette = 0x660u;
-	queue_sprite_in_layer();
-	current_object = object_cursor;
+	dot->screen_x = flown_x(current_object);
+	dot->screen_y = flown_y(current_object);
+	dot->sprite_layer = 1;
+	dot->sprite_scale = SCALE_FULL;
+	dot->sprite_flags = 0;
+	dot->sprite_frame = PICTURE_MAP_MARKERS_SONIC_HEAD_MARKER;
+	dot->sprite_palette = PALETTE_TRAIL_DOT;
+	queue_sprite_in_layer(dot);
 	free_piece(game->screen_sprite_block);
-	if (object_cursor->map_screen.trail_done >= 0)
+	if (current_object->map_screen.trail_done >= 0)
 	{
-		object_cursor->map_screen.segment_timer--;
-		if ((uint8_t)object_cursor->map_screen.segment_timer == 0)
+		current_object->map_screen.segment_timer--;
+		if (current_object->map_screen.segment_timer == 0)
 		{
-			object_cursor->map_screen.segment_timer = object_cursor->map_screen.segment_frames;
-			next_map_trail_segment(object_cursor->map_screen.next_trail_point);
+			current_object->map_screen.segment_timer = current_object->map_screen.segment_frames;
+			next_map_trail_segment(current_object, current_object->map_screen.next_trail_point);
 		}
 	}
 }
 
 /* Draws the map's 7 markers and their number badges (map_marker_layouts) from the markers' sprite
-   blocks: those before stage_map_markers[stage] - 1 in cleared_palette, that one too once
-   object_cursor's trail is done, when the stage's badge blinks every 8
-   frames. Nothing for a stage with no marker. A marker blinked off takes no block: the next one is
-   written over it. */
+   blocks: those before stage_map_markers[stage] - 1 in cleared_palette, that one too once the trail is
+   done, when the stage's badge blinks every 8 frames. A marker blinked off takes no block: the next one is
+   written over it. Nothing for a stage with no marker. */
 void draw_map_stage_markers(void)
 {
 	const struct map_marker_layout *layout = map_marker_layouts;
-	int8_t current_from_end = 0, current_marker = 0;
-	int pass, markers_left, drawn = 0;
+	struct object *block = NULL;
+	int8_t current_marker = 0;
+	int pass, marker, drawn = 0;
 
-	current_object = &game->map_marker_blocks[drawn];
+	block = &game->map_marker_blocks[drawn];
 	current_marker = stage_map_markers[game->stage];
 	if (current_marker < 0)
 		return;
 	for (pass = 0; pass < 2; pass++)
 	{
-		current_from_end = MARKERS - current_marker;
-		for (markers_left = MARKERS; markers_left != 0; markers_left--, layout++)
+		for (marker = 0; marker < MARKERS; marker++, layout++)
 		{
 			bool shown = true;
 
-			current_object->sprite_flags = SPRITE_ANCHOR_HANGING;
-			current_object->sprite_scale = 0x100;
-			current_object->sprite_layer = layout->sprite_layer;
-			current_object->screen_x = layout->screen_x;
-			current_object->screen_y = layout->screen_y;
-			current_object->sprite_frame = layout->sprite_frame;
-			current_object->sprite_palette = layout->sprite_palette;
-			if (current_from_end < markers_left && (current_from_end + 1 != markers_left || object_cursor->map_screen.trail_done < 0))
-				current_object->sprite_palette = layout->cleared_palette;
-			if (object_cursor->map_screen.trail_done < 0
-			    && current_object->sprite_frame == map_marker_layouts[NUMBER_BADGES + current_marker].sprite_frame)
+			block->sprite_flags = SPRITE_ANCHOR_HANGING;
+			block->sprite_scale = SCALE_FULL;
+			block->sprite_layer = layout->sprite_layer;
+			block->screen_x = layout->screen_x;
+			block->screen_y = layout->screen_y;
+			block->sprite_frame = layout->sprite_frame;
+			block->sprite_palette = layout->sprite_palette;
+			if (marker < current_marker && (marker != current_marker - 1 || current_object->map_screen.trail_done < 0))
+				block->sprite_palette = layout->cleared_palette;
+			if (current_object->map_screen.trail_done < 0
+			    && block->sprite_frame == map_marker_layouts[NUMBER_BADGES + current_marker].sprite_frame)
 			{
-				object_cursor->map_screen.marker_blink_count++;
-				shown = (object_cursor->map_screen.marker_blink_count & 8) != 0;
+				current_object->map_screen.marker_blink_count++;
+				shown = (current_object->map_screen.marker_blink_count & 8) != 0;
 			}
 			if (shown)
 			{
-				queue_sprite_in_layer();
-				current_object = &game->map_marker_blocks[++drawn];
+				queue_sprite_in_layer(block);
+				block = &game->map_marker_blocks[++drawn];
 			}
 		}
 	}
-	current_object = object_cursor;
 }
 
-/* While step_timer (the map screen's timer) counts down, draws the stage's name over its marker (its
-   blink sprite for stage_map_markers[stage]: layer, x, y, sprite, palette) on the frames its bit 3 is
-   set, so it blinks every 8 frames. */
+/* While the map screen's timer counts down, draws the stage's name over its
+   marker (its blink sprite for stage_map_markers[stage]: layer, x, y, sprite, palette) on the frames its
+   bit 3 is set, so it blinks every 8 frames. */
 void blink_current_map_marker(void)
 {
 	const struct map_marker_blink *names = map_marker_blink_sprites;
 	const struct map_marker_blink *name = NULL;
 	int8_t current_marker = 0;
 
-	if (current_object->map_screen.step_timer == 0)
+	if (current_object->map_screen.timer == 0)
 		return;
-	current_object->map_screen.step_timer--;
-	if ((current_object->map_screen.step_timer & 8) == 0)
+	current_object->map_screen.timer--;
+	if ((current_object->map_screen.timer & 8) == 0)
 		return;
 	current_marker = stage_map_markers[game->stage];
 	if (current_marker < 0)
 		return;
 	name = &names[current_marker];
-	current_object->sprite_scale = 0x100;
+	current_object->sprite_scale = SCALE_FULL;
 	current_object->sprite_flags = SPRITE_ANCHOR_HANGING;
 	current_object->sprite_layer = name->sprite_layer;
 	current_object->screen_x = name->screen_x;
 	current_object->screen_y = name->screen_y;
 	current_object->sprite_frame = name->sprite_frame;
 	current_object->sprite_palette = name->sprite_palette;
-	queue_sprite_in_layer();
+	queue_sprite_in_layer(current_object);
 }
-
-/* A bug of the original, kept: where it means a default of 0 it takes two numbers out of its own code. */
-#define WINDOW_WIPE_DEFAULT_LEFT 0x211B
-#define WINDOW_WIPE_DEFAULT_TOP  0x221B
 
 /* Starts a window wipe: the bitmap layer as a black frame whose window moves from the screen's edges to
    the record's (left, top, right = left + 256, bottom = top + 128, kept on the screen) over its frames,
@@ -879,49 +879,48 @@ void start_window_wipe(const struct wipe_window *record)
 	int16_t left = 0, right = 0, top = 0, bottom = 0;
 	uint32_t frames = 0, bottom_speed = 0;
 
-	video_pages_fill(0x38, 0x38, 0x1111);
+	video_pages_fill(WIPE_FIRST_PAGE, WIPE_PAGES, WIPE_PIXELS);
 	video_mode_clear(VIDEO_MODE_BITMAP_8BPP);
 	video_planes_hide(VIDEO_PLANE_BITMAP);
 	video_planes_hide(VIDEO_WINDOWS_BITMAP);
 	video_planes_hide(VIDEO_OUTSIDE_BITMAP);
 	video_scroll_bitmap_x(0);
-	video_scroll_bitmap_y(224);
+	video_scroll_bitmap_y(SCREEN_HEIGHT);
 	video_plane_no_priority(VIDEO_PLANE_BITMAP);
-	video_plane_mixing(VIDEO_PLANE_BITMAP, VIDEO_MIXING(0xFu, 2u, 0u));
+	video_plane_mixing(VIDEO_PLANE_BITMAP, VIDEO_MIXING(15u, 2u, 0u));
 	left = record->left;
 	top = record->top;
 	frames = record->frames;
-	bottom = top + 128;
-	right = left + 256;
-	if (right >= 320)
-		right = 320;
-	if (bottom >= 224)
-		bottom = 224;
+	bottom = top + WIPE_HEIGHT;
+	right = left + WIPE_WIDTH;
+	if (right >= SCREEN_WIDTH)
+		right = SCREEN_WIDTH;
+	if (bottom >= SCREEN_HEIGHT)
+		bottom = SCREEN_HEIGHT;
 	if (left <= 0)
-		left = WINDOW_WIPE_DEFAULT_LEFT;
+		left = 0;
 	if (top <= 0)
-		top = WINDOW_WIPE_DEFAULT_TOP;
+		top = 0;
 	game->window_wipe_left = left;
 	game->window_wipe_top = top;
 	game->window_wipe_right = right;
 	game->window_wipe_bottom = bottom;
-	game->window_wipe_frames = frames;
-	bottom_speed = divide_s32((uint32_t)(224 - bottom) << 16, frames);
-	game->window_wipe_left_speed = divide_s32((uint32_t)left << 16, frames);
-	game->window_wipe_right_speed = divide_s32((uint32_t)(320 - right) << 16, frames);
-	game->window_wipe_top_speed = divide_s32((uint32_t)top << 16, frames);
+	bottom_speed = divide_s32(FIXED(SCREEN_HEIGHT - bottom), frames);
+	game->window_wipe_left_speed = divide_s32(FIXED(left), frames);
+	game->window_wipe_right_speed = divide_s32(FIXED(SCREEN_WIDTH - right), frames);
+	game->window_wipe_top_speed = divide_s32(FIXED(top), frames);
 	game->window_wipe_bottom_speed = bottom_speed;
 	game->window_wipe_left_edge = 0;
-	game->window_wipe_right_edge = 320 << 16;
+	game->window_wipe_right_edge = FIXED(SCREEN_WIDTH);
 	game->window_wipe_top_edge = 0;
-	game->window_wipe_bottom_edge = 224 << 16;
+	game->window_wipe_bottom_edge = FIXED(SCREEN_HEIGHT);
 	if (game->window_wipe_closing != 0)
 	{
 		/* from the record's window out to the screen's edges */
-		game->window_wipe_left_edge = (uint32_t)game->window_wipe_left << 16;
-		game->window_wipe_right_edge = (uint32_t)game->window_wipe_right << 16;
-		game->window_wipe_top_edge = (uint32_t)game->window_wipe_top << 16;
-		game->window_wipe_bottom_edge = (uint32_t)game->window_wipe_bottom << 16;
+		game->window_wipe_left_edge = FIXED(game->window_wipe_left);
+		game->window_wipe_right_edge = FIXED(game->window_wipe_right);
+		game->window_wipe_top_edge = FIXED(game->window_wipe_top);
+		game->window_wipe_bottom_edge = FIXED(game->window_wipe_bottom);
 		game->window_wipe_left_speed = -game->window_wipe_left_speed;
 		game->window_wipe_right_speed = -game->window_wipe_right_speed;
 		game->window_wipe_top_speed = -game->window_wipe_top_speed;
@@ -931,69 +930,68 @@ void start_window_wipe(const struct wipe_window *record)
 	video_planes_show(VIDEO_PLANE_BITMAP);
 }
 
-/* Stops the edges of a closing wipe at the screen's edges. A bit of the result per edge that is there. */
-static uint8_t stop_wipe_at_screen(int16_t *left, int16_t *right, int16_t *top, int16_t *bottom)
+/* Stops the edges of a closing wipe at the screen's edges. True once all four are there. */
+static bool stop_wipe_at_screen(int16_t *left, int16_t *right, int16_t *top, int16_t *bottom)
 {
-	uint8_t edges_done = 0;
+	int arrived = 0;
 
 	if (*left <= 0)
 	{
-		edges_done |= 1;
+		arrived++;
 		*left = 0;
 		game->window_wipe_left_edge = 0;
 	}
-	if (*right >= 319)
+	if (*right >= SCREEN_WIDTH - 1)
 	{
-		edges_done |= 2;
-		*right = 319;
-		game->window_wipe_right_edge = 319 << 16;
+		arrived++;
+		*right = SCREEN_WIDTH - 1;
+		game->window_wipe_right_edge = FIXED(SCREEN_WIDTH - 1);
 	}
 	if (*top <= 0)
 	{
-		edges_done |= 8;
+		arrived++;
 		*top = 0;
 		game->window_wipe_top_edge = 0;
 	}
-	if (*bottom >= 224)
+	if (*bottom >= SCREEN_HEIGHT)
 	{
-		edges_done |= 4;
-		*bottom = 223;
-		game->window_wipe_bottom_edge = 223 << 16;
+		arrived++;
+		*bottom = SCREEN_HEIGHT - 1;
+		game->window_wipe_bottom_edge = FIXED(SCREEN_HEIGHT - 1);
 	}
-	return edges_done;
+	return arrived == WIPE_EDGES;
 }
 
-/* Stops the edges of an opening wipe at the record's window; the bits of top and bottom are the other way
-   round from stop_wipe_at_screen's. */
-static uint8_t stop_wipe_at_window(int16_t *left, int16_t *right, int16_t *top, int16_t *bottom)
+/* Stops the edges of an opening wipe at the record's window. True once all four are there. */
+static bool stop_wipe_at_window(int16_t *left, int16_t *right, int16_t *top, int16_t *bottom)
 {
-	uint8_t edges_done = 0;
+	int arrived = 0;
 
-	if ((int16_t)game->window_wipe_left <= *left)
+	if (game->window_wipe_left <= *left)
 	{
-		edges_done |= 1;
+		arrived++;
 		*left = game->window_wipe_left;
-		game->window_wipe_left_edge = (uint32_t)game->window_wipe_left << 16;
+		game->window_wipe_left_edge = FIXED(game->window_wipe_left);
 	}
-	if (*right <= (int16_t)game->window_wipe_right)
+	if (*right <= game->window_wipe_right)
 	{
-		edges_done |= 2;
+		arrived++;
 		*right = game->window_wipe_right;
-		game->window_wipe_right_edge = (uint32_t)game->window_wipe_right << 16;
+		game->window_wipe_right_edge = FIXED(game->window_wipe_right);
 	}
-	if ((int16_t)game->window_wipe_top <= *top)
+	if (game->window_wipe_top <= *top)
 	{
-		edges_done |= 4;
+		arrived++;
 		*top = game->window_wipe_top;
-		game->window_wipe_top_edge = (uint32_t)game->window_wipe_top << 16;
+		game->window_wipe_top_edge = FIXED(game->window_wipe_top);
 	}
-	if (*bottom <= (int16_t)game->window_wipe_bottom)
+	if (*bottom <= game->window_wipe_bottom)
 	{
-		edges_done |= 8;
+		arrived++;
 		*bottom = game->window_wipe_bottom;
-		game->window_wipe_bottom_edge = (uint32_t)game->window_wipe_bottom << 16;
+		game->window_wipe_bottom_edge = FIXED(game->window_wipe_bottom);
 	}
-	return edges_done;
+	return arrived == WIPE_EDGES;
 }
 
 /* Moves the wipe's four window edges by their speeds and stops each at its end (the record's window, or
@@ -1001,7 +999,6 @@ static uint8_t stop_wipe_at_window(int16_t *left, int16_t *right, int16_t *top, 
    true once all four have arrived. */
 bool update_screen_wipe(void)
 {
-	uint8_t edges_done = 0;    /* a bit per edge that has arrived */
 	int16_t left = 0, right = 0, top = 0, bottom = 0;
 
 	video_planes_show(VIDEO_PLANE_TEXT | VIDEO_PLANE_BITMAP | VIDEO_OUTSIDE_PLANE_0 | VIDEO_OUTSIDE_PLANE_1);
@@ -1009,17 +1006,17 @@ bool update_screen_wipe(void)
 	game->window_wipe_right_edge -= game->window_wipe_right_speed;
 	game->window_wipe_top_edge += game->window_wipe_top_speed;
 	game->window_wipe_bottom_edge -= game->window_wipe_bottom_speed;
-	left = game->window_wipe_left_edge >> 16;
-	right = game->window_wipe_right_edge >> 16;
-	top = game->window_wipe_top_edge >> 16;
-	bottom = game->window_wipe_bottom_edge >> 16;
-	if ((game->window_wipe_closing & 1) != 0)
-		edges_done = stop_wipe_at_screen(&left, &right, &top, &bottom);
-	else
-		edges_done = stop_wipe_at_window(&left, &right, &top, &bottom);
+	left = game->window_wipe_left_edge_int;
+	right = game->window_wipe_right_edge_int;
+	top = game->window_wipe_top_edge_int;
+	bottom = game->window_wipe_bottom_edge_int;
+
+	const bool arrived = game->window_wipe_closing != 0 ? stop_wipe_at_screen(&left, &right, &top, &bottom)
+	                                                    : stop_wipe_at_window(&left, &right, &top, &bottom);
+
 	video_window_set(VIDEO_WINDOW_OF_BITMAP, VIDEO_WINDOW_LEFT, left);
 	video_window_set(VIDEO_WINDOW_OF_BITMAP, VIDEO_WINDOW_TOP, top);
 	video_window_set(VIDEO_WINDOW_OF_BITMAP, VIDEO_WINDOW_RIGHT, right);
 	video_window_set(VIDEO_WINDOW_OF_BITMAP, VIDEO_WINDOW_BOTTOM, bottom);
-	return edges_done == 0xF;
+	return arrived;
 }

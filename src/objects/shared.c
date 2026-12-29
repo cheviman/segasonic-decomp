@@ -3,50 +3,63 @@
  *    Description: objects several stages use: the signs, the scenery sprites, the walls players and objects bounce off, the zones behind the chasers, the pacer that keeps two players together, the hold on a group leader; object types 4 and 13; the crawler, which nothing spawns
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
  */
 #include "game.h"
 
-/* floor_z_int from this depth on: over a pit */
-#define PIT_FLOOR_Z 2048
+/* the colour sets of what this file draws */
+#define PALETTE_CRAWLER_HEAD     0x90B0u
+#define PALETTE_CRAWLER_SEGMENT  0x90A0u
+#define PALETTE_CRAWLER_TAIL     0x90C0u
+#define PALETTE_FLOOR_SIGN       0x8450u
+#define PALETTE_EDITOR_ARROW     0x8230u    /* the wall editor's arrows */
 
-/* wall_update.seen_flags: which of the wall's two ends have come on screen and left it again */
+/* wall_kinds size_x or size_y with this bit: the rest is a length for each part */
+#define WALL_SIZE_PER_PART 0x8000u
+
+/* the players the pacer slows: the one ahead, and the next of three */
+#define PACER_SPEED_SCALE_FIRST  13
+#define PACER_SPEED_SCALE_SECOND 14
+
+#define SCENERY_KIND_FIXED_HEIGHT 13    /* the scenery sprite that does not stand on its floor */
+
+/* built_wall.seen_flags: which of the wall's two ends have come on screen and left it again */
 #define WALL_START_SEEN 0x1u
 #define WALL_START_GONE 0x2u
 #define WALL_END_SEEN 0x4u
 #define WALL_END_GONE 0x8u
 
 /* Cycles the current object's palette: every palette_delay frames palette_index steps on through the list at
-   cycle_sprite_palette.palette_list (its last index, then the palettes), back to 0 after the last, and
+   palette_cycle.palette_list (its last index, then the palettes), back to 0 after the last, and
    sprite_palette takes that entry. */
 void cycle_sprite_palette(void)
 {
 	const struct sprite_palette_cycle *cycle = NULL;
-	int8_t frames_left = current_object->cycle_sprite_palette.palette_timer;
+	int8_t frames_left = current_object->palette_cycle.palette_timer;
 	uint8_t index = 0;
 
-	current_object->cycle_sprite_palette.palette_timer = frames_left - 1;
+	current_object->palette_cycle.palette_timer = frames_left - 1;
 	if (frames_left > 1)
 		return;
-	current_object->cycle_sprite_palette.palette_timer = current_object->cycle_sprite_palette.palette_delay;
-	cycle = current_object->cycle_sprite_palette.palette_list;
-	index = current_object->cycle_sprite_palette.palette_index + 1u;
+	current_object->palette_cycle.palette_timer = current_object->palette_cycle.palette_delay;
+	cycle = current_object->palette_cycle.palette_list;
+	index = current_object->palette_cycle.palette_index + 1u;
 	if ((int8_t)index > (int8_t)cycle->last_index)
 		index = 0u;
-	current_object->cycle_sprite_palette.palette_index = index;
+	current_object->palette_cycle.palette_index = index;
 	current_object->sprite_palette = cycle->palettes[index];
 }
 
-/* Object type 13: it becomes sign kind spawn_arg_1 where it is, shown for spawn_arg_2 frames (stage 4's
+/* Object type 13: it becomes sign kind sign_number where it is, shown for sign_duration frames (stage 4's
    "BREAK!!", stage 9's "CATCH!!"). */
 void sign_start_from_type(void)
 {
-	unproject_object();
-	place_sign(current_object->x_int, current_object->y_int, current_object->spawn_arg_1, current_object->z_int, current_object);
-	current_object->sign.frames_left = current_object->spawn_arg_2;
+	unproject_object(current_object);
+	place_sign(current_object->x_int, current_object->y_int, current_object->sign_number, current_object->z_int, current_object);
+	current_object->sign.frames_left = current_object->sign_duration;
 }
 
 /* A crawler piece's collision box from its record of crawler_collision_boxes. */
@@ -61,45 +74,44 @@ static void crawler_set_box(struct object *piece, const struct hitbox_size_and_o
 /* Sets up a crawler piece's second part as its shadow. */
 static void crawler_shadow_init(struct object *shadow)
 {
-	shadow->sprite_frame = 0x5D80u;
-	shadow->sprite_palette = 0x9FFEu;
-	shadow->sprite_scale = 0x100;
+	shadow->sprite_frame = PICTURE_EFFECTS_SHADOW_OVALS;
+	shadow->sprite_palette = PALETTE_SHADOW;
+	shadow->sprite_scale = SCALE_FULL;
 }
 
 /* The last piece built, made the crawler's tail. */
-static void crawler_make_tail(uint8_t variant)
+static void crawler_make_tail(struct object *object, uint8_t variant)
 {
-	current_object->direction = 640;
-	current_object->crawler.walk_step = -1;
+	object->direction = DIRECTION_PLUS_Y + DIRECTION_EIGHTH;
+	object->crawler.walk_step = -1;
 	const struct crawler_piece_offset *offset = &crawler_tail_offsets[variant];
-	current_object->projected_x += offset->dx;
-	current_object->projected_y_int += offset->dy;
-	current_object->sprite_frame = crawler_tail_frames[variant];
-	current_object->sprite_palette = 0x90C0u;
-	crawler_set_box(current_object, &crawler_collision_boxes[variant]);
-	current_object->flags |= FLAG_BOX;
-	current_object->hitbox_height = 32;
-	current_object->kind = CONTACT_CRAWLER_SHELL;
-	current_object->handler = crawler_segment_update;
+	object->projected_x += offset->dx;
+	object->projected_y_int += offset->dy;
+	object->sprite_frame = crawler_tail_frames[variant];
+	object->sprite_palette = PALETTE_CRAWLER_TAIL;
+	crawler_set_box(object, &crawler_collision_boxes[variant]);
+	object->flags |= FLAG_BOX;
+	object->hitbox_height = 32;
+	object->kind = CONTACT_CRAWLER_SHELL;
+	object->handler = crawler_segment_update;
 }
 
 /* The object itself, made the crawler's head, with its shadow. */
 static void crawler_make_head(uint8_t variant)
 {
-	object_cursor->parent = object_cursor;
+	current_object->parent = current_object;
 	const struct crawler_piece_offset *offset = &crawler_head_offsets[variant];
-	object_cursor->projected_x += offset->dx;
-	object_cursor->projected_y_int += offset->dy;
-	object_cursor->sprite_palette = 0x90B0u;
-	const uint8_t head_variant = object_cursor->crawler_variant;
-	object_cursor->sprite_frame = crawler_head_frames[head_variant];
-	crawler_set_box(object_cursor, &crawler_collision_boxes[head_variant]);
-	object_cursor->hitbox_height = 32;
-	object_cursor->kind = CONTACT_CRAWLER_SHELL;
-	object_cursor->flags |= FLAG_BOX;
-	object_cursor->handler = crawler_head_update;
-	current_object = object_cursor->child;
-	crawler_shadow_init(current_object);
+	current_object->projected_x += offset->dx;
+	current_object->projected_y_int += offset->dy;
+	current_object->sprite_palette = PALETTE_CRAWLER_HEAD;
+	const uint8_t head_variant = current_object->crawler_variant;
+	current_object->sprite_frame = crawler_head_frames[head_variant];
+	crawler_set_box(current_object, &crawler_collision_boxes[head_variant]);
+	current_object->hitbox_height = 32;
+	current_object->kind = CONTACT_CRAWLER_SHELL;
+	current_object->flags |= FLAG_BOX;
+	current_object->handler = crawler_head_update;
+	crawler_shadow_init(current_object->child);
 }
 
 /* The crawler (object type 21, which no stage spawns): eight segments, each with its shadow, stepped from
@@ -113,59 +125,59 @@ void crawler_init(void)
 	int8_t walk_step = 0;
 	uint16_t offset_x = 0, offset_y = 0;
 	const struct crawler_piece_offset *offset = NULL;
-	struct object *segment = NULL;
+	struct object *piece = NULL;    /* the segment being set up, then its shadow */
+	struct object *segment = NULL;  /* the last segment made */
 
 	for (int i = 0; i < 8; i++)
 	{
 		game->spawn_count = 2u;
 		made = spawn_object_with_pieces(&last);
-		segment = object_or_held(made, segment);
-		copy_position_to(segment);
+		piece = object_or_held(made, piece);
+		copy_position_to(piece);
 		offset = &crawler_segment_offsets[variant];
 		offset_x += offset->dx;
 		offset_y += offset->dy;
-		segment->projected_x += offset_x;
-		segment->projected_y_int += offset_y;
+		piece->projected_x += offset_x;
+		piece->projected_y_int += offset_y;
 		walk_step++;
 		if (walk_step > 5)
 			walk_step = 0;
-		segment->direction = 640;
-		segment->crawler.step_timer = (i + 1) * 4;
-		segment->crawler.walk_step = walk_step;
-		segment->sprite_palette = 0x90A0u;
-		segment->flags |= FLAG_BOX;
-		segment->hitbox_size_x = 41;
-		segment->hitbox_size_y = 47;
-		segment->hitbox_offset_x = 10;
-		segment->hitbox_offset_y = -61;
-		segment->hitbox_height = 32;
-		segment->kind = CONTACT_CRAWLER;
-		segment->handler = crawler_segment_animate;
-		segment->crawler_variant = object_cursor->crawler_variant;
-		segment->on_platform = object_cursor->on_platform;
-		segment->spawn_arg_2 = object_cursor->spawn_arg_2;
-		current_object = segment;
-		segment = segment->child;
-		crawler_shadow_init(segment);
-		stale_depth = 7 - i;
+		piece->direction = DIRECTION_PLUS_Y + DIRECTION_EIGHTH;
+		piece->crawler.step_timer = (i + 1) * 4;
+		piece->crawler.walk_step = walk_step;
+		piece->sprite_palette = PALETTE_CRAWLER_SEGMENT;
+		piece->flags |= FLAG_BOX;
+		piece->hitbox_size_x = 41;
+		piece->hitbox_size_y = 47;
+		piece->hitbox_offset_x = 10;
+		piece->hitbox_offset_y = -61;
+		piece->hitbox_height = 32;
+		piece->kind = CONTACT_CRAWLER;
+		piece->handler = crawler_segment_animate;
+		piece->crawler_variant = current_object->crawler_variant;
+		piece->on_platform = current_object->on_platform;
+		piece->crawl_direction = current_object->crawl_direction;
+		segment = piece;
+		piece = piece->child;
+		crawler_shadow_init(piece);
 	}
-	crawler_make_tail(variant);
+	crawler_make_tail(segment, variant);
 	crawler_make_head(variant);
 }
 
-/* Draws the current crawler piece's shadow (its child) on the floor, then goes back to the piece. */
+/* Draws the current crawler piece's shadow (its child) on the floor under it. */
 static void crawler_draw_shadow(void)
 {
-	current_object = current_object->child;
-	place_sprite_at_cursor_floor();
-	queue_sprite_at_depth((uint16_t)(current_object->screen_y - 10u));
-	current_object = object_cursor;
+	struct object *shadow = current_object->child;
+
+	place_sprite_at_current_floor(shadow);
+	queue_sprite_at_depth(shadow, shadow->screen_y - 10);
 }
 
 /* Sorts the current crawler piece 15 behind its platform's draw_depth. */
 static void crawler_queue_on_platform(void)
 {
-	queue_sprite_at_depth((uint16_t)(object_or_first(current_object->platform)->draw_depth - 15u));
+	queue_sprite_at_depth(current_object, object_or_first(current_object->platform)->draw_depth - 15);
 }
 
 /* The crawler's head: moves, falls to its floor and is removed off screen. A player within 40 in x (53 for
@@ -173,22 +185,22 @@ static void crawler_queue_on_platform(void)
    its platform's depth, no shadow); then crawler_step. */
 void crawler_head_update(void)
 {
-	move_object_projected();
-	fall_to_floor();
+	move_object_projected(current_object);
+	fall_to_floor(current_object);
 	current_object->crawler.over_pit = current_object->floor_z_int >= PIT_FLOOR_Z;
 	if (delete_if_off_screen())
 		return;
-	find_nearest_player_x();
+	find_nearest_player_x(current_object);
 	if (game->nearest_player_distance <= (current_object->crawler_head_variant == 0u ? 40 : 53))
 		current_object->crawler.triggered = 1u;
-	current_object->direction = 640;
-	add_to_touchable_list();
-	add_to_rider_list();
+	current_object->direction = DIRECTION_PLUS_Y + DIRECTION_EIGHTH;
+	add_to_touchable_list(current_object);
+	add_to_rider_list(current_object);
 	if (current_object->crawler.over_pit != 0u && current_object->on_platform != 0u)
 		crawler_queue_on_platform();
 	else
 	{
-		queue_sprite();
+		queue_sprite(current_object);
 		crawler_draw_shadow();
 	}
 	crawler_step();
@@ -214,9 +226,9 @@ void crawler_segment_animate(void)
 static void crawler_segment_draw(void)
 {
 	if (current_object->crawler_variant != 0u && current_object->crawler.walk_step == -1)
-		queue_sprite_at_depth((uint16_t)(current_object->screen_y + 8u));
+		queue_sprite_at_depth(current_object, current_object->screen_y + 8);
 	else
-		queue_sprite();
+		queue_sprite(current_object);
 	crawler_draw_shadow();
 }
 
@@ -225,12 +237,12 @@ static void crawler_segment_draw(void)
    on_platform it sorts at its platform's depth. Then crawler_step. */
 void crawler_segment_update(void)
 {
-	move_object_projected();
+	move_object_projected(current_object);
 	if (current_object->parent->crawler.over_pit != 0u && delete_if_off_screen())
 		return;
-	add_to_touchable_list();
-	add_to_rider_list();
-	fall_to_floor();
+	add_to_touchable_list(current_object);
+	add_to_rider_list(current_object);
+	fall_to_floor(current_object);
 
 	const bool over_pit = current_object->floor_z_int >= PIT_FLOOR_Z;
 	if (over_pit && current_object->parent->crawler.over_pit == 0u)
@@ -243,7 +255,7 @@ void crawler_segment_update(void)
 }
 
 /* Once the head has started the crawl: every 5 frames the piece changes between moving (at speed 512 along
-   the direction in spawn_arg_2) and standing. */
+   its crawl_direction) and standing. */
 void crawler_step(void)
 {
 	if (current_object->parent->crawler.triggered == 0u)
@@ -256,7 +268,7 @@ void crawler_step(void)
 		current_object->crawler.step_timer = 4u;
 	}
 	if (current_object->crawler.moving != 0u)
-		direction_to_speed(512, current_object->spawn_arg_2, &current_object->speed_x, &current_object->speed_y);
+		direction_to_speed(512, current_object->crawl_direction, &current_object->speed_x, &current_object->speed_y);
 }
 
 /* Object type 4's handler: does nothing. No stage list uses type 4. */
@@ -264,14 +276,8 @@ void object_type_4_idle(void)
 {
 }
 
-/* Record zone_index of object_steps: a back zone's limit and handler. */
-static const struct back_zone_record *back_zone_record_of(uint32_t zone_index)
-{
-	return &object_steps[zone_index];
-}
-
 /* Gives the current chaser its back zone: a new solid object that sends what touches it its way, with the
-   end_position and handler of object_steps record zone_index, parent the chaser. */
+   end_position and handler of chaser_back_zones record zone_index, parent the chaser. */
 void spawn_chaser_back_zone(uint32_t zone_index)
 {
 	const struct back_zone_record *record = NULL;
@@ -282,18 +288,18 @@ void spawn_chaser_back_zone(uint32_t zone_index)
 		return;
 	new_zone->kind = CONTACT_HEAVY;
 	new_zone->flags = FLAG_SENDS_ITS_WAY | FLAG_BOX;
-	record = back_zone_record_of(zone_index);
+	record = &chaser_back_zones[zone_index];
 	new_zone->chaser_back_zone.end_position = record->limit;
 	new_zone->handler = record->handler;
 	new_zone->parent = current_object;
 }
 
-/* The back zone of a stage 8 boulder, burning: removed once the boulder is falling away (state 3), else
+/* The back zone of a stage 8 boulder, burning: removed once the boulder is falling away, else
    chaser_back_zone_update. */
 void boulder_back_zone_update(void)
 {
 	current_object->kind = CONTACT_FLAME;
-	if (current_object->parent->burning_boulder.state == 3u)
+	if (current_object->parent->burning_boulder.state == BOULDER_FALL_AWAY)
 		delete_current_object();
 	else
 		chaser_back_zone_update();
@@ -325,7 +331,7 @@ void chaser_back_zone_update(void)
 		return;
 	}
 	back_zone_copy_parent();
-	switch (current_object->direction >> 8)
+	switch (current_object->direction / DIRECTION_QUARTER)
 	{
 	case QUARTER_Y_DOWN:
 	case QUARTER_FULL_TURN:
@@ -353,24 +359,23 @@ void chaser_back_zone_update(void)
 		current_object->hitbox_offset_x = 0;
 		break;
 	}
-	add_to_zone_list();
+	add_to_zone_list(current_object);
 }
 
-/* The back zone of the roller being built (object_cursor, its leader): it takes its limit from object_steps
-   record zone_index (roller_back_zone_update). */
+/* Gives the roller being built, the current object, its back zone: a new solid object, parent the roller,
+   that takes its limit from chaser_back_zones record zone_index (roller_back_zone_update). */
 void spawn_roller_back_zone(uint32_t zone_index)
 {
 	struct object *zone = NULL;
 
-	game->roller_zone_index = zone_index;
 	zone = allocate_object();
 	if (zone == NULL)
 		return;
 	zone->kind = CONTACT_ROLLER;
 	zone->flags = FLAG_SENDS_ITS_WAY | FLAG_BOX;
-	zone->roller_back_zone.limit = back_zone_record_of(zone_index)->limit;
+	zone->roller_back_zone.limit = chaser_back_zones[zone_index].limit;
 	zone->handler = roller_back_zone_update;
-	zone->parent = object_cursor;
+	zone->parent = current_object;
 }
 
 /* Takes the leader's box, position, height and direction and turns the box into one 512 deep behind it and
@@ -378,7 +383,7 @@ void spawn_roller_back_zone(uint32_t zone_index)
 void roller_back_zone_update(void)
 {
 	back_zone_copy_parent();
-	switch (current_object->direction >> 8)
+	switch (current_object->direction / DIRECTION_QUARTER)
 	{
 	case QUARTER_Y_DOWN:
 	case QUARTER_FULL_TURN:
@@ -430,7 +435,7 @@ void roller_back_zone_update(void)
 	default:
 		return;
 	}
-	add_to_zone_list();
+	add_to_zone_list(current_object);
 }
 
 /* Stage list object (stages 3, 4 and 8): takes its end from pacer_end_positions[sprite_frame]
@@ -493,9 +498,9 @@ void player_pacer_update(void)
 			swap_players(&ranked[1], &ranked[2]);
 	}
 	/* on a course toward smaller values the last of the list is the one ahead */
-	ranked[quarter == QUARTER_Y_DOWN || quarter == QUARTER_X_DOWN ? playing - 1 : 0]->speed_scale = 13;
+	ranked[quarter == QUARTER_Y_DOWN || quarter == QUARTER_X_DOWN ? playing - 1 : 0]->speed_scale = PACER_SPEED_SCALE_FIRST;
 	if (playing == 3)
-		ranked[1]->speed_scale = 14;
+		ranked[1]->speed_scale = PACER_SPEED_SCALE_SECOND;
 }
 
 /* The way the course runs at player: the travel direction of the floor block under it (enum quarter). */
@@ -506,20 +511,13 @@ uint32_t pacing_quarter(const struct player *player)
 	return direction == QUARTER_FULL_TURN ? QUARTER_Y_DOWN : direction;
 }
 
-/* Record kind of object_kinds. */
-static const struct sign_kind *sign_kind_of(uint32_t kind)
-{
-	return &object_kinds[kind];
-}
-
 /* Stage list object made a sign: record sprite_frame of object_kinds gives its z and the rest
    (init_sign_from_kind). */
 void sign_start(void)
 {
-	const struct sign_kind *kind = sign_kind_of(current_object->sprite_frame);
+	const struct sign_kind *kind = &object_kinds[current_object->sprite_frame];
 
-	current_object->z_int = kind->z;
-	current_object->z_fraction = 0u;
+	current_object->z = whole_pixels(kind->z);
 	init_sign_from_kind(kind, current_object);
 }
 
@@ -547,13 +545,10 @@ void spawn_listed_sign(uint16_t x, uint16_t y, uint16_t kind, uint16_t z)
    own z. */
 void place_sign(uint16_t x, uint16_t y, uint32_t kind, uint16_t z, struct object *sign)
 {
-	sign->x_int = x;
-	sign->x_fraction = 0u;
-	sign->y_int = y;
-	sign->y_fraction = 0u;
-	sign->z_int = z;
-	sign->z_fraction = 0u;
-	init_sign_from_kind(sign_kind_of(kind), sign);
+	sign->x = whole_pixels(x);
+	sign->y = whole_pixels(y);
+	sign->z = whole_pixels(z);
+	init_sign_from_kind(&object_kinds[kind], sign);
 }
 
 /* Sets up the object sign from an object_kinds record, all but its z: its frame, how long it shows
@@ -561,30 +556,25 @@ void place_sign(uint16_t x, uint16_t y, uint32_t kind, uint16_t z, struct object
    Then projects it. */
 void init_sign_from_kind(const struct sign_kind *kind, struct object *sign)
 {
-	struct object *saved_current_object = NULL;
-
 	sign->sprite_frame = kind->sprite_frame;
 	sign->sign.frames_left = kind->duration;
-	sign->cycle_sprite_palette.palette_list = kind->palette_list;
+	sign->palette_cycle.palette_list = kind->palette_list;
 	sign->handler = kind->handler;
 	sign->sprite_flags = VIDEO_SPRITE_UNZOOMED;
 	sign->flags = 0u;
 	sign->sprite_offset_x = 0;
 	sign->sprite_offset_y = 0;
-	sign->cycle_sprite_palette.palette_index = 0u;
-	sign->cycle_sprite_palette.palette_delay = 4u;
-	sign->cycle_sprite_palette.palette_timer = 0u;
+	sign->palette_cycle.palette_index = 0u;
+	sign->palette_cycle.palette_delay = 4u;
+	sign->palette_cycle.palette_timer = 0u;
 	sign->parent = current_object;
-	saved_current_object = current_object;
-	current_object = sign;
-	project_object();
-	current_object = saved_current_object;
+	project_object(sign);
 }
 
 /* sign_show, except on the YOU FAILED screen, where the sign is removed. */
 void sign_show_unless_you_failed(void)
 {
-	if (game->current_game_mode != GAME_MODE_YOU_FAILED)
+	if (game->running_game_mode != GAME_MODE_YOU_FAILED)
 		sign_show();
 	else
 		delete_current_object();
@@ -622,7 +612,7 @@ void sign_show_while_parent_still(void)
 /* sign_show until exit_gate_landed is set, then removed (only the unused exit gate sets the flag). */
 void sign_show_until_gate_closed(void)
 {
-	if (game->exit_gate_landed == 0u)
+	if (!game->exit_gate_landed)
 		sign_show();
 	else
 		delete_current_object();
@@ -631,16 +621,16 @@ void sign_show_until_gate_closed(void)
 /* The arrow over "BREAK!!" in stage 5: sign_show_unless_stage_0 until cage_bar_hit is set, then removed. */
 void sign_show_until_cage_bar_hit(void)
 {
-	if (game->cage_bar_hit == 0u)
+	if (!game->cage_bar_hit)
 		sign_show_unless_stage_0();
 	else
 		delete_current_object();
 }
 
-/* sign_show, except in stage 0, where the sign is removed. */
+/* sign_show, except on the tower top, where the sign is removed. */
 void sign_show_unless_stage_0(void)
 {
-	if (game->stage != 0u)
+	if (game->stage != STAGE_TOWER_TOP)
 		sign_show();
 	else
 		delete_current_object();
@@ -653,7 +643,7 @@ static void sign_count_down(void)
 
 	current_object->sign.frames_left = frames_left - 1;
 	if (frames_left > 1)
-		queue_sprite_in_bucket(0u);
+		queue_sprite_on_top(current_object);
 	else
 		delete_current_object();
 }
@@ -662,7 +652,7 @@ static void sign_count_down(void)
    time runs out. */
 void sign_show(void)
 {
-	update_screen_position();
+	update_screen_position(current_object);
 	cycle_sprite_palette();
 	sign_count_down();
 }
@@ -671,7 +661,7 @@ void sign_show(void)
 static void sign_place_above(const struct object *parent, int height)
 {
 	current_object->screen_x = parent->screen_x;
-	current_object->screen_y = ((int32_t)((uint32_t)parent->projected_y + parent->floor_z) >> 16) - game->view_y - height;
+	current_object->screen_y = point_to_screen(parent->floor_z, parent->projected_y) - height;
 }
 
 /* The palette cycled, drawn on top 56 above the floor point under the parent, at the parent's screen x,
@@ -684,7 +674,7 @@ void sign_follow_parent(void)
 	parent = current_object->parent;
 	sign_place_above(parent, 56);
 	if ((parent->flags & FLAG_ATTACKING) != 0u)
-		queue_sprite_in_bucket(0u);
+		queue_sprite_on_top(current_object);
 	else
 		delete_current_object();
 }
@@ -701,7 +691,7 @@ void sign_follow_player(void)
 	sign_place_above(parent, 40);
 	player = &game->players[parent->player < 2u ? parent->player : 2u];
 	if (player->state == PLAYER_IN_ZONE)
-		queue_sprite_in_bucket(0u);
+		queue_sprite_on_top(current_object);
 	else
 		delete_current_object();
 }
@@ -765,24 +755,24 @@ void screen_sign_show(void)
 void floor_sign_start(void)
 {
 	current_object->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_ANCHOR_FEET;
-	current_object->sprite_palette = 0x8450u;
+	current_object->sprite_palette = PALETTE_FLOOR_SIGN;
 	current_object->sprite_offset_x = 0;
 	current_object->sprite_offset_y = 0;
 	current_object->flags = 0u;
 	current_object->handler = floor_sign_update;
 	current_object->sprite_frame = floor_sign_sprites[current_object->sprite_frame];
-	find_floor();
+	find_floor(current_object);
 	current_object->z = current_object->floor_z;
-	project_object();
+	project_object(current_object);
 }
 
 /* Unused: drawn until it has left the screen, then removed. */
 void floor_sign_update(void)
 {
-	if (!check_left_screen())
+	if (!check_left_screen(current_object))
 	{
-		update_screen_position();
-		queue_sprite();
+		update_screen_position(current_object);
+		queue_sprite(current_object);
 	}
 	else
 		delete_current_object();
@@ -804,21 +794,20 @@ void scenery_sprite_start(void)
 	current_object->sprite_offset_x = 0;
 	current_object->sprite_offset_y = 0;
 	current_object->flags = 0u;
-	current_object->scenery_sprite.unused_stage = game->stage;
-	if (game->scenery_sprite_kind != 13)
+	if (game->scenery_sprite_kind != SCENERY_KIND_FIXED_HEIGHT)
 	{
-		find_floor();
+		find_floor(current_object);
 		current_object->z = current_object->floor_z;
 	}
 	else
-		current_object->z = 141 << 16;
-	project_object();
+		current_object->z = FIXED(141);
+	project_object(current_object);
 }
 
 /* scenery_sprite_draw; removed once the YOU FAILED screen has run 60 frames. */
 void scenery_sprite_draw_until_you_failed(void)
 {
-	if (game->current_game_mode == GAME_MODE_YOU_FAILED && game->game_mode_timer >= 60)
+	if (game->running_game_mode == GAME_MODE_YOU_FAILED && game->game_mode_timer >= 60)
 		delete_current_object();
 	else
 		scenery_sprite_draw();
@@ -827,14 +816,14 @@ void scenery_sprite_draw_until_you_failed(void)
 /* Draws the current scenery sprite at depth screen_y + depth_offset. */
 static void scenery_sprite_queue(void)
 {
-	update_screen_position();
-	queue_sprite_at_depth((uint16_t)(current_object->screen_y + current_object->scenery_sprite.depth_offset));
+	update_screen_position(current_object);
+	queue_sprite_at_depth(current_object, current_object->screen_y + current_object->scenery_sprite.depth_offset);
 }
 
 /* Drawn at depth screen_y + depth_offset until map_screen_active is set (the map screen), then removed. */
 void scenery_sprite_draw(void)
 {
-	if (game->map_screen_active == 0u)
+	if (!game->map_screen_active)
 		scenery_sprite_queue();
 	else
 		delete_current_object();
@@ -844,7 +833,7 @@ void scenery_sprite_draw(void)
    removed. */
 void scenery_sprite_draw_until_offscreen(void)
 {
-	if (!check_left_screen())
+	if (!check_left_screen(current_object))
 		scenery_sprite_queue();
 	else
 		delete_current_object();
@@ -853,7 +842,7 @@ void scenery_sprite_draw_until_offscreen(void)
 /* scenery_sprite_draw_until_offscreen with a margin of 80 (check_left_screen_margin). */
 void scenery_sprite_draw_wide_margin(void)
 {
-	if (!check_left_screen_margin(80))
+	if (!check_left_screen_margin(current_object, 80))
 		scenery_sprite_queue();
 	else
 		delete_current_object();
@@ -863,10 +852,10 @@ void scenery_sprite_draw_wide_margin(void)
    frames, the sprite 16 higher; then scenery_sprite_cycle_palette from the next frame. */
 void scenery_sprite_cycle_palette_start(void)
 {
-	current_object->cycle_sprite_palette.palette_index = 0u;
-	current_object->cycle_sprite_palette.palette_delay = 6u;
-	current_object->cycle_sprite_palette.palette_timer = 0u;
-	current_object->cycle_sprite_palette.palette_list = scenery_sprite_palettes;
+	current_object->palette_cycle.palette_index = 0u;
+	current_object->palette_cycle.palette_delay = 6u;
+	current_object->palette_cycle.palette_timer = 0u;
+	current_object->palette_cycle.palette_list = scenery_sprite_palettes;
 	current_object->sprite_offset_x = 0;
 	current_object->sprite_offset_y = -16;
 	current_object->handler = scenery_sprite_cycle_palette;
@@ -876,7 +865,7 @@ void scenery_sprite_cycle_palette_start(void)
    depth_offset like scenery_sprite_draw. */
 void scenery_sprite_cycle_palette(void)
 {
-	if (game->map_screen_active == 0u)
+	if (!game->map_screen_active)
 	{
 		cycle_sprite_palette();
 		scenery_sprite_queue();
@@ -898,10 +887,10 @@ void group_leader_hold_start(void)
 	current_object->group_leader_hold.end_position = record->end_position;
 	current_object->group_leader_hold.which_flag = record->which_flag;
 	/* a bug kept: which_flag over 255 holds one set of leaders and releases the other */
-	if ((uint8_t)current_object->group_leader_hold.which_flag != 0u)
-		game->group_leaders_1_3_held = 0xFFu;
+	if ((uint8_t)current_object->group_leader_hold.which_flag != 0u)    /* cut: the bug, only the low byte is tested */
+		game->group_leaders_1_3_held = true;
 	else
-		game->group_leader_0_held = 0xFFu;
+		game->group_leader_0_held = true;
 	current_object->handler = group_leader_hold_wait;
 }
 
@@ -909,9 +898,9 @@ void group_leader_hold_start(void)
 static void group_leader_hold_release(void)
 {
 	if (current_object->group_leader_hold.which_flag != 0u)
-		game->group_leaders_1_3_held = 0u;
+		game->group_leaders_1_3_held = false;
 	else
-		game->group_leader_0_held = 0u;
+		game->group_leader_0_held = false;
 	delete_current_object();
 }
 
@@ -931,10 +920,10 @@ void group_leader_hold_wait(void)
 		group_leader_hold_release();
 }
 
-/* The current wall's wall_kinds record: sprite_frame is its number. */
-static const struct wall_kind *current_wall_kind(void)
+/* The wall's wall_kinds record: sprite_frame is its number. */
+static const struct wall_kind *wall_kind_of(struct object *wall)
 {
-	return &wall_kinds[current_object->sprite_frame];
+	return &wall_kinds[wall->sprite_frame];
 }
 
 /* Moves wall_spawn_cursor on to the stage's next record. */
@@ -946,7 +935,7 @@ static void wall_spawn_next(void)
 /* Once scroll_position reaches the stage's next wall_spawns record (records 256 or more behind are skipped)
    spawns that wall: position, end_position, kind, part count, handler wall_update, parts from
    build_wall_parts and its far corner's screen offset in
-   wall_update.far_corner_x and _y. Short of free pieces it tries again next
+   built_wall.far_corner_x and _y. Short of free pieces it tries again next
    call. */
 void spawn_walls(void)
 {
@@ -958,15 +947,15 @@ void spawn_walls(void)
 	uint16_t spawn_position = 0, scroll = 0;
 
 	init_flags = game->stage_init_flags;
-	game->stage_init_flags = init_flags | 0x20u;
-	if ((init_flags & 0x20u) == 0u)
+	game->stage_init_flags = init_flags | INIT_WALLS;
+	if ((init_flags & INIT_WALLS) == 0u)
 		game->wall_spawn_cursor = wall_spawns[game->stage];
 	record = game->wall_spawn_cursor;
 	spawn_position = record->position;
 	scroll = game->scroll_position;
 	if (spawn_position > scroll)
 		return;
-	if ((int16_t)(scroll - spawn_position) >= 256)
+	if (scrolled_since(spawn_position) >= 256)
 	{
 		wall_spawn_next();
 		return;
@@ -974,46 +963,42 @@ void spawn_walls(void)
 	wall = allocate_object_outside_loop();
 	if (wall == NULL)
 		return;
-	wall->wall_update.end_position = record->end_position;
-	wall->x_int = record->x;
-	wall->x_fraction = 0u;
-	wall->y_int = record->y;
-	wall->y_fraction = 0u;
-	wall->z_int = record->z;
-	wall->z_fraction = 0u;
+	wall->built_wall.end_position = record->end_position;
+	wall->x = whole_pixels(record->x);
+	wall->y = whole_pixels(record->y);
+	wall->z = whole_pixels(record->z);
 	wall->floor_z = wall->z;
 	wall->sprite_frame = record->kind;
-	wall->wall_update.part_count = record->part_count;
-	wall->wall_update.depth_from_next = record->depth_from_next;
+	wall->built_wall.part_count = record->part_count;
+	wall->built_wall.depth_from_next = record->depth_from_next;
 	wall->handler = wall_update;
 	wall->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_ANCHOR_FEET;
 	wall->hitbox_height = 256;
 	wall->flags = 0u;
-	wall->wall_update.edge_flags = 0u;
-	current_object = wall;
-	pieces_needed = current_object->wall_update.part_count;
-	if (current_wall_kind()->second_sprite >= 0)
+	wall->built_wall.edge_flags = 0u;
+	pieces_needed = wall->built_wall.part_count;
+	if (wall_kind_of(wall)->second_sprite >= 0)
 		pieces_needed *= 2;
 	if (pieces_needed >= game->free_piece_count)
 	{
-		delete_object_outside_loop(current_object);
+		delete_object_outside_loop(wall);
 		return;
 	}
-	build_wall_parts();
-	kind = current_wall_kind();
-	current_object->hitbox_offset_x = kind->hitbox_offset_x;
-	current_object->hitbox_offset_y = kind->hitbox_offset_y;
-	current_object->sprite_offset_x = kind->sprite_offset_x;
-	current_object->sprite_offset_y = kind->sprite_offset_y;
-	current_object->direction = kind->direction;
-	project_object();
-	game->wall_corner_x = current_object->x + ((uint32_t)current_object->hitbox_size_x << 16);
-	game->wall_corner_y = current_object->y + ((uint32_t)current_object->hitbox_size_y << 16);
+	build_wall_parts(wall);
+	kind = wall_kind_of(wall);
+	wall->hitbox_offset_x = kind->hitbox_offset_x;
+	wall->hitbox_offset_y = kind->hitbox_offset_y;
+	wall->sprite_offset_x = kind->sprite_offset_x;
+	wall->sprite_offset_y = kind->sprite_offset_y;
+	wall->direction = kind->direction;
+	project_object(wall);
+	game->wall_corner_x = wall->x + whole_pixels(wall->hitbox_size_x);
+	game->wall_corner_y = wall->y + whole_pixels(wall->hitbox_size_y);
 	corner_x = game->wall_corner_x;
 	corner_y = game->wall_corner_y;
-	project_point(current_object->z, &corner_x, &corner_y);
-	current_object->wall_update.far_corner_x = corner_x - current_object->screen_x;
-	current_object->wall_update.far_corner_y = corner_y - current_object->screen_y;
+	project_point(wall->z, &corner_x, &corner_y);
+	wall->built_wall.far_corner_x = corner_x - wall->screen_x;
+	wall->built_wall.far_corner_y = corner_y - wall->screen_y;
 	wall_spawn_next();
 }
 
@@ -1022,10 +1007,12 @@ void spawn_walls(void)
    screen comes up, frees its pieces and is removed. */
 void wall_update(void)
 {
-	update_screen_position();
-	if (game->map_screen_active == 0u)
+	struct object *piece = NULL;
+
+	update_screen_position(current_object);
+	if (!game->map_screen_active)
 	{
-		uint16_t end_position = current_object->wall_update.end_position;
+		uint16_t end_position = current_object->built_wall.end_position;
 
 		if (end_position == 0u ? !check_wall_left_screen() : game->scroll_position < end_position)
 		{
@@ -1033,94 +1020,95 @@ void wall_update(void)
 			return;
 		}
 	}
-	while (current_object->child != NULL)
+	piece = current_object;
+	while (piece->child != NULL)
 	{
-		free_piece(current_object->child);
-		current_object = current_object->child;
+		free_piece(piece->child);
+		piece = piece->child;
 	}
 	delete_current_object();
 }
 
 /* Joins the wall list and, unless invisible, draws its parts as a strip from its screen position, each a step
    on from the last (those off screen skipped): each sorted 16 in front of its own y, or 16 behind the next
-   part's with depth_from_next, and with a second sprite its second part under everything. A drawn wall
-   leaves the next part's screen x in stale_depth. */
+   part's with depth_from_next, and with a second sprite its second part under everything. */
 void wall_update_list_and_draw(void)
 {
-	struct object *second = NULL, *last_second = NULL;
+	struct object *piece = current_object, *shadow = NULL;
 	uint16_t x = 0, y = 0, next_x = 0, next_y = 0;
 
-	add_to_wall_list();
-	if (current_object->wall_update.invisible != 0u)
+	add_to_wall_list(current_object);
+	if (current_object->built_wall.invisible)
 		return;
 	x = current_object->screen_x;
 	y = current_object->screen_y;
-	game->wall_sprite_offset_x = (uint8_t)current_object->sprite_offset_x;
+	game->wall_sprite_offset_x = (uint8_t)current_object->sprite_offset_x;    /* cut: a negative offset counts as 256 more */
 
-	const bool sort_by_next = current_object->wall_update.depth_from_next != 0u;
-	last_second = current_object;
-	while (current_object->child != NULL)
+	const bool sort_by_next = current_object->built_wall.depth_from_next != 0u;
+	while (piece->child != NULL)
 	{
-		current_object = current_object->child;
-		current_object->screen_x = x;
-		next_x = x + current_object->hitbox_centre_x;
-		current_object->screen_y = y;
-		next_y = y + current_object->hitbox_centre_y;
-		if ((int16_t)(next_x - game->wall_sprite_offset_x) <= -32 || (int16_t)(current_object->screen_x - game->wall_sprite_offset_x) > 352)
+		piece = piece->child;
+		piece->screen_x = x;
+		next_x = x + piece->hitbox_centre_x;
+		piece->screen_y = y;
+		next_y = y + piece->hitbox_centre_y;
+
+		/* where the part ends and starts without the wall's offset */
+		const int16_t part_end = next_x - game->wall_sprite_offset_x;
+		const int16_t part_start = piece->screen_x - game->wall_sprite_offset_x;
+
+		if (part_end <= -32 || part_start > SCREEN_WIDTH + 32)
 		{
-			if (object_cursor->wall_update.no_second_sprite == 0u)
-				current_object = current_object->child;
+			if (!current_object->built_wall.no_second_sprite)
+				piece = piece->child;
 		}
 		else
 		{
-			queue_sprite_at_depth(sort_by_next ? (uint16_t)(next_y - 16) : (uint16_t)(y + 16));
-			if (object_cursor->wall_update.no_second_sprite == 0u)
+			queue_sprite_at_depth(piece, sort_by_next ? next_y - 16 : y + 16);
+			if (!current_object->built_wall.no_second_sprite)
 			{
-				second = current_object->child;
-				second->screen_x = second->hitbox_centre_x + current_object->screen_x;
-				second->screen_y = second->hitbox_centre_y + current_object->screen_y;
-				current_object = second;
-				last_second = second;
-				queue_sprite_in_bucket(255);
+				shadow = piece->child;
+				shadow->screen_x = shadow->hitbox_centre_x + piece->screen_x;
+				shadow->screen_y = shadow->hitbox_centre_y + piece->screen_y;
+				piece = shadow;
+				queue_sprite_in_bucket(piece, BUCKET_BACK);
 			}
 		}
 		x = next_x;
 		y = next_y;
 	}
-	reflection_owner = last_second;    /* (the wall's last second part drawn, or the wall) */
-	stale_depth = x;
 }
 
-/* Follows the wall's two ends in wall_update.seen_flags: its start (screen position less the sprite offsets) has been on
+/* Follows the wall's two ends in built_wall.seen_flags: its start (screen position less the sprite offsets) has been on
    screen, then has left again; the same for its far corner (at the screen offset spawn_walls keeps in
-   wall_update.far_corner_x and _y). True once both ends have come and gone. */
+   built_wall.far_corner_x and _y). True once both ends have come and gone. */
 bool check_wall_left_screen(void)
 {
-	if ((uint16_t)(current_object->screen_x - current_object->sprite_offset_x + 16u) >= 352u || (uint16_t)(current_object->screen_y - current_object->sprite_offset_y + 32u) >= 288u)
+	if (!in_span(current_object->screen_x - current_object->sprite_offset_x + 16, SCREEN_WIDTH + 32) || !in_span(current_object->screen_y - current_object->sprite_offset_y + 32, SCREEN_HEIGHT + 64))
 	{
-		if ((current_object->wall_update.seen_flags & WALL_START_SEEN) != 0)
-			current_object->wall_update.seen_flags |= WALL_START_GONE;
+		if ((current_object->built_wall.seen_flags & WALL_START_SEEN) != 0)
+			current_object->built_wall.seen_flags |= WALL_START_GONE;
 	}
 	else
-		current_object->wall_update.seen_flags |= WALL_START_SEEN;
-	if ((uint16_t)(current_object->screen_x + current_object->wall_update.far_corner_x + 16u) < 352u && (uint16_t)(current_object->screen_y + current_object->wall_update.far_corner_y + 32u) < 288u)
-		current_object->wall_update.seen_flags |= WALL_END_SEEN;
-	else if ((current_object->wall_update.seen_flags & WALL_END_SEEN) != 0)
-		current_object->wall_update.seen_flags |= WALL_END_GONE;
-	return (current_object->wall_update.seen_flags & WALL_START_GONE) != 0 && (current_object->wall_update.seen_flags & WALL_END_GONE) != 0;
+		current_object->built_wall.seen_flags |= WALL_START_SEEN;
+	if (in_span(current_object->screen_x + current_object->built_wall.far_corner_x + 16, SCREEN_WIDTH + 32) && in_span(current_object->screen_y + current_object->built_wall.far_corner_y + 32, SCREEN_HEIGHT + 64))
+		current_object->built_wall.seen_flags |= WALL_END_SEEN;
+	else if ((current_object->built_wall.seen_flags & WALL_END_SEEN) != 0)
+		current_object->built_wall.seen_flags |= WALL_END_GONE;
+	return (current_object->built_wall.seen_flags & WALL_START_GONE) != 0 && (current_object->built_wall.seen_flags & WALL_END_GONE) != 0;
 }
 
-/* Unused: copies 12 characters into wall_editor_side_text: wall_editor_far_label ("Oku", far) when the
+/* Unused: fills wall_editor_side_text with wall_editor_far_label ("Oku", far) when the
    wall's depth_from_next is set, else wall_editor_near_label ("Temae", near). */
 void wall_editor_set_side_label(void)
 {
 	const void *label = current_object->wall_editor.depth_from_next != 0u ? wall_editor_far_label : wall_editor_near_label;
 
-	memcpy(&game->wall_editor_side_text, label, 12);
+	memcpy(game->wall_editor_side_text, label, sizeof game->wall_editor_side_text);
 }
 
-/* The next of the wall editor's arrows, up to 7 (nothing resets the count), on object_cursor's platform when
-   it rides one, at marker_x, marker_y. NULL when there are seven. */
+/* The next of the wall editor's arrows, up to 7 (nothing resets the count), on the current object's platform
+   when it rides one, at marker_x, marker_y. NULL when there are seven. */
 static struct object *wall_editor_new_arrow(uint32_t marker_x, uint32_t marker_y)
 {
 	int16_t count = game->wall_editor_arrow_count + 1;
@@ -1131,15 +1119,15 @@ static struct object *wall_editor_new_arrow(uint32_t marker_x, uint32_t marker_y
 	game->wall_editor_arrow_count = count;
 	arrow = &game->wall_editor_arrows[count - 1];
 	arrow->sprite_flags = VIDEO_SPRITE_UNZOOMED | SPRITE_ANCHOR_FEET;
-	arrow->sprite_frame = 0x6388u;
-	arrow->sprite_palette = 0x8230u;
+	arrow->sprite_frame = PICTURE_OBJECTS_SIGNS_SMALL_ARROWS;
+	arrow->sprite_palette = PALETTE_EDITOR_ARROW;
 	arrow->sprite_offset_x = 0;
 	arrow->sprite_offset_y = 0;
 	arrow->flags = 0u;
-	if ((object_cursor->flags & (FLAG_ON_PLATFORM | FLAG_WAS_ON_PLATFORM)) != 0u)
+	if ((current_object->flags & (FLAG_ON_PLATFORM | FLAG_WAS_ON_PLATFORM)) != 0u)
 	{
 		arrow->flags |= FLAG_ON_PLATFORM;
-		arrow->platform = object_cursor->platform;
+		arrow->platform = current_object->platform;
 	}
 	arrow->x = marker_x;
 	arrow->y = marker_y;
@@ -1150,30 +1138,26 @@ static struct object *wall_editor_new_arrow(uint32_t marker_x, uint32_t marker_y
    on top. */
 void wall_editor_draw_arrow(uint32_t marker_x, uint32_t marker_y)
 {
-	struct object *arrow = wall_editor_new_arrow(marker_x, marker_y), *saved_current_object = current_object;
+	struct object *arrow = wall_editor_new_arrow(marker_x, marker_y);
 
 	if (arrow == NULL)
 		return;
-	current_object = arrow;
-	find_floor();
-	current_object->z = current_object->floor_z;
-	project_object();
-	queue_sprite_in_bucket(0u);
-	current_object = saved_current_object;
+	find_floor(arrow);
+	arrow->z = arrow->floor_z;
+	project_object(arrow);
+	queue_sprite_on_top(arrow);
 }
 
 /* Unused: wall_editor_draw_arrow with z = marker_z instead of the floor's. */
 void wall_editor_draw_arrow_at_z(uint32_t marker_x, uint32_t marker_y, uint32_t marker_z)
 {
-	struct object *arrow = wall_editor_new_arrow(marker_x, marker_y), *saved_current_object = current_object;
+	struct object *arrow = wall_editor_new_arrow(marker_x, marker_y);
 
 	if (arrow == NULL)
 		return;
 	arrow->z = marker_z;
-	current_object = arrow;
-	project_object();
-	queue_sprite_in_bucket(0u);
-	current_object = saved_current_object;
+	project_object(arrow);
+	queue_sprite_on_top(arrow);
 }
 
 /* Unused: prints the wall's kind (its wall_kinds number, in sprite_frame) after the wall editor menu's
@@ -1195,7 +1179,7 @@ void wall_editor_rebuild_parts(void)
 		free_piece(tail->child);
 		tail = tail->child;
 	}
-	build_wall_parts();
+	build_wall_parts(current_object);
 }
 
 /* Takes a free piece and chains it after tail as a part of the current wall; NULL when none is free. */
@@ -1216,36 +1200,36 @@ static struct object *wall_add_part(struct object *tail, int16_t sprite_frame, u
 }
 
 /* Sets the wall's box and palette from its wall_kinds record (a negative size is a size per part, times the
-   wall_update.part_count) and chains its parts: per step one with the part sprite and x/y step, and
+   built_wall.part_count) and chains its parts: per step one with the part sprite and x/y step, and
    a second (its shadow's palette) when the kind has a second sprite. A negative part sprite makes the wall
    invisible. */
-void build_wall_parts(void)
+void build_wall_parts(struct object *wall)
 {
-	const struct wall_kind *kind = current_wall_kind();
-	struct object *tail = current_object, *part = NULL;
+	const struct wall_kind *kind = wall_kind_of(wall);
+	struct object *tail = wall, *part = NULL;
 	uint32_t parts_left = 0;
 
-	current_object->hitbox_size_x = kind->size_x;
-	current_object->hitbox_size_y = kind->size_y;
-	if ((int16_t)current_object->hitbox_size_x < 0)
-		current_object->hitbox_size_x = current_object->wall_update.part_count * (current_object->hitbox_size_x & 0x7FFFu);
-	else if ((int16_t)current_object->hitbox_size_y < 0)
-		current_object->hitbox_size_y = current_object->wall_update.part_count * (current_object->hitbox_size_y & 0x7FFFu);
-	parts_left = current_object->wall_update.part_count;
-	current_object->sprite_palette = kind->palette;
+	wall->hitbox_size_x = kind->size_x;
+	wall->hitbox_size_y = kind->size_y;
+	if ((wall->hitbox_size_x & WALL_SIZE_PER_PART) != 0u)
+		wall->hitbox_size_x = wall->built_wall.part_count * (wall->hitbox_size_x % WALL_SIZE_PER_PART);
+	else if ((wall->hitbox_size_y & WALL_SIZE_PER_PART) != 0u)
+		wall->hitbox_size_y = wall->built_wall.part_count * (wall->hitbox_size_y % WALL_SIZE_PER_PART);
+	parts_left = wall->built_wall.part_count;
+	wall->sprite_palette = kind->palette;
 	if (kind->part_sprite >= 0)
 	{
-		current_object->wall_update.invisible = 0u;
-		current_object->wall_update.no_second_sprite = kind->second_sprite >= 0 ? 0u : 0xFFu;
+		wall->built_wall.invisible = false;
+		wall->built_wall.no_second_sprite = kind->second_sprite < 0;
 		do
 		{
-			part = wall_add_part(tail, kind->part_sprite, kind->part_step_x, kind->part_step_y, current_object->sprite_palette);
+			part = wall_add_part(tail, kind->part_sprite, kind->part_step_x, kind->part_step_y, wall->sprite_palette);
 			if (part == NULL)
 				break;
 			tail = part;
 			if (kind->second_sprite >= 0)
 			{
-				part = wall_add_part(tail, kind->second_sprite, kind->second_offset_x, kind->second_offset_y, 0x9FFEu);
+				part = wall_add_part(tail, kind->second_sprite, kind->second_offset_x, kind->second_offset_y, PALETTE_SHADOW);
 				if (part == NULL)
 					break;
 				tail = part;
@@ -1253,6 +1237,6 @@ void build_wall_parts(void)
 		} while (--parts_left != 0u);
 	}
 	else
-		current_object->wall_update.invisible = 0xFFu;
+		wall->built_wall.invisible = true;
 	tail->child = NULL;
 }

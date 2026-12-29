@@ -461,7 +461,7 @@ LAYOUT(stage_03_floor_block_shape, 4u);
 static const record_member stage_03_floor_block_kind_members[] =
 {
 	PLACE(stage_03_floor_block_kind, 0u, shape, "stage_03_floor_block_kinds", &stage_03_floor_block_shape_layout),
-	VALUE(stage_03_floor_block_kind, 2u, fall_flag),
+	VALUE(stage_03_floor_block_kind, 2u, fall_mark),
 };
 LAYOUT(stage_03_floor_block_kind, 4u);
 

@@ -3,23 +3,30 @@
  *    Description: the MIDI messages of the queue for each part on their channel: note on and off, pitch bend, control and program changes, picking a sample voice, retuning, FM modulation
  *    Version:     0.1.0
  *    Created:     13-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, Sega System 32): its sound program in C.
  */
 #include "sound.h"
 
-/* what a note is: a semitone in its low four bits, an octave over them */
-#define NOTE_SEMITONE(note)  ((note) & 0xFu)
-
 #define FIRST_DRUM_KIT  0xF0u    /* the programs from here on are the drum kits */
 #define DRUM_CHANNEL    0xFu
+
+#define PITCH_BEND_MIDDLE    8192u    /* no bend */
+#define PITCH_BEND_FARTHEST  255u     /* the last of pitch_bend_steps */
+#define FM_LEVEL_FLOOR       224u     /* a voice's level: this and an eighth of the note's */
+#define OCTAVES              16u      /* a note code's octave: 0 to 7 up, 15 to 8 down */
+#define DRUM_ORDER           0xF0u    /* the allocation_order of a drum off the drums' channel: taken last */
+#define ORDER_OF_OTHERS      0x0Fu    /* what of that order the next voice's counts on from */
+
+/* a voice's flags without VOICE_MARKED, which says nothing of whether it plays */
+#define VOICE_IN_USE           0x7Fu
 
 /* The channel of the message being played. */
 static uint8_t message_channel(void)
 {
-	return sound->midi_status & 0xFu;
+	return sound->midi_status & MIDI_CHANNEL;
 }
 
 /* One of the voices that play samples. */
@@ -46,7 +53,7 @@ void handle_midi_message(void)
 		return;
 	sound->midi_queue_count--;
 	first_byte = read_midi_byte();
-	if ((first_byte & 0x80u) != 0u)
+	if ((first_byte & MIDI_STATUS_BIT) != 0u)
 		sound->midi_status = first_byte;
 	channel = message_channel();
 	message_start = sound->midi_queue_read;
@@ -65,11 +72,11 @@ void handle_midi_message(void)
    first_byte is one. */
 void skip_midi_data(uint8_t first_byte)
 {
-	const uint8_t command = sound->midi_status & 0xF0u;
+	const uint8_t command = sound->midi_status & MIDI_COMMAND;
 
-	if ((first_byte & 0x80u) != 0u)
+	if ((first_byte & MIDI_STATUS_BIT) != 0u)
 		sound->midi_queue_read++;
-	if (command != 0xC0u && command != 0xD0u)
+	if (command != MIDI_PROGRAM_CHANGE && command != MIDI_CHANNEL_PRESSURE)
 		sound->midi_queue_read++;
 }
 
@@ -77,7 +84,7 @@ void skip_midi_data(uint8_t first_byte)
    when not 0. */
 void set_effective_volume(struct midi_part *part)
 {
-	const uint8_t scale = (part->flags & PART_OWN_VOLUME) != 0u ? 0xFFu : sound->music_volume;
+	const uint8_t scale = (part->flags & PART_OWN_VOLUME) != 0u ? VOLUME_FULL : sound->music_volume;
 	const uint8_t volume = multiply_bytes(scale, part->volume) >> 8;
 
 	part->effective_volume = volume != 0u ? volume + 1u : 0u;
@@ -139,11 +146,10 @@ static void play_fm_note(const struct instrument *instrument, const struct midi_
 	voice = find_free_fm_voice();
 	if (voice == NULL)
 		return;
-	sound->new_fm_voice = voice;
 	if (sound->channel_vibrato_presets[channel] != 0u)
 	{
 		set_voice_vibrato(voice, &vibrato_presets[sound->channel_vibrato_presets[channel]]);
-		voice->vibrato_phase += voice->vibrato_range & 0xF0u;
+		voice->vibrato_phase += voice->vibrato_range & VIBRATO_RANGE_HIGH;
 	}
 	/* the next search starts one voice on from where this one did */
 	sound->next_fm_voice++;
@@ -156,12 +162,20 @@ static void play_fm_note(const struct instrument *instrument, const struct midi_
 	voice->flags = VOICE_SOUNDING;
 	voice->note = sound->note_code;
 	voice->midi_channel = channel;
-	voice->level = (sound->note_level >> 3) - 0x20u;
+	voice->level = FM_LEVEL_FLOOR + sound->note_level / 8u;
 	sound->note_level = fm_attenuation(part, voice);
 	sound->fm_pan_modulation = SYNTH_BOTH_SIDES | (sound->channel_controls[channel] & MODULATION_DEPTH);
 	fnumber = fm_fnumber(NOTE_SEMITONE(voice->note), sound->channel_pitch_bends[channel] + part->fm_detune);
-	fnumber += (voice->note & 0x70u) << 7;
+	fnumber += FM_BLOCK_OF(voice->note);
 	synth_note_on(voice->number, fnumber, sound->sample_or_patch, sound->note_level, sound->fm_pan_modulation);
+}
+
+/* The note code a part plays for a MIDI note number, no lower than the first one. */
+static uint8_t note_code_of(const struct midi_part *part, uint8_t note_number)
+{
+	const int transposed = part->transpose + note_number;
+
+	return note_codes[transposed > 0 ? transposed : 0];
 }
 
 /* A note on for part: note_number's code, the velocity's level (velocity 0 is a note off), then an FM note, a sample's,
@@ -172,7 +186,7 @@ static void note_on(uint8_t note_number, struct midi_part *part)
 	const struct instrument *instrument = NULL;
 	const struct drum_note *drum = NULL;
 
-	sound->note_code = note_codes[(uint8_t)(part->transpose + note_number)];
+	sound->note_code = note_code_of(part, note_number);
 	if (velocity == 0u)
 	{
 		note_off(part);
@@ -185,8 +199,8 @@ static void note_on(uint8_t note_number, struct midi_part *part)
 		sound->kit_pitch = drum->pitch;
 		sound->note_pan = drum->pan;
 		sound->sample_or_patch = drum->sample;
-		if (drum->sample != 0xFFu)
-			allocate_sample_voice(velocity, part);
+		if (drum->sample != DRUM_SILENT)
+			allocate_sample_voice(part);
 		return;
 	}
 	instrument = &instruments[part->program];
@@ -198,20 +212,19 @@ static void note_on(uint8_t note_number, struct midi_part *part)
 	sound->sample_or_patch = instrument->sample_or_fm_patch;
 	sound->note_pan = instrument->pan;
 	sound->sample_detune = instrument->detune;
-	allocate_sample_voice(velocity, part);
+	allocate_sample_voice(part);
 }
 
-/* A pitch bend message's 14 bits (0x2000 no bend) as the steps the notes' tables go by: pitch_bend_steps of how far from
-   the middle, at least one step down when below it. */
+/* A pitch bend message's 14 bits as the steps the notes' tables go by: pitch_bend_steps of how far from
+   the middle, in 32s, at least one step down when below it. */
 static int16_t bend_steps_of(uint16_t bend)
 {
-	const uint8_t distance = bend >> 5;
-	uint8_t down = 0, steps = 0;
+	const uint8_t past = bend / 32u;    /* a byte: from the middle up, how far past it */
+	uint8_t steps = 0;
 
-	if (bend >= 0x2000u)
-		return pitch_bend_steps[distance];
-	down = 0u - distance;
-	steps = pitch_bend_steps[down != 0u ? down : 0xFFu];
+	if (bend >= PITCH_BEND_MIDDLE)
+		return pitch_bend_steps[past];
+	steps = pitch_bend_steps[past != 0u ? 256u - past : PITCH_BEND_FARTHEST];
 	return steps != 0u ? -steps : -1;
 }
 
@@ -224,7 +237,7 @@ static void bend_channel(uint16_t bend, const struct midi_part *part)
 	sound->pitch_bend = bend_steps_of(bend);
 	sound->channel_pitch_bends[channel] = sound->pitch_bend;
 	for (voice = sound->voices; voice < VOICES_END; voice++)
-		if (voice->midi_channel == channel && (voice->flags & 0x7Fu) != 0u)
+		if (voice->midi_channel == channel && (voice->flags & VOICE_IN_USE) != 0u)
 			retune_voice(part, voice);
 }
 
@@ -237,12 +250,12 @@ static void set_modulation(uint8_t control_value)
 	const struct voice *voice = NULL;
 
 	sound->fm_pan_modulation = depth;
-	if ((*controls & 0x7Fu) == depth)
+	if ((*controls & ~CHANNEL_PEDAL) == depth)
 		return;
 	*controls = (*controls & CHANNEL_PEDAL) | depth;
 	for (voice = sound->voices; voice < VOICES_END; voice++)
 	{
-		if (voice->midi_channel != channel || (voice->flags & 0x7Fu) == 0u)
+		if (voice->midi_channel != channel || (voice->flags & VOICE_IN_USE) == 0u)
 			continue;
 		/* the original's bug: past a sample voice on the channel it looks for the others in the wrong place, and
 		   finds none */
@@ -252,43 +265,40 @@ static void set_modulation(uint8_t control_value)
 	}
 }
 
-/* CC 7, the volume of part, and of its channel's voices that sound. */
-static void set_part_volume(uint8_t control_value, struct midi_part *part)
+/* The channel's voices that sound, at part's volume again. */
+static void apply_part_volume(const struct midi_part *part, uint8_t channel)
 {
 	const struct voice *voice = NULL;
 
-	part->volume = volume_of(control_value);
-	set_effective_volume(part);
 	for (voice = sound->voices; voice < VOICES_END; voice++)
 	{
-		if (!is_sounding_on(voice, message_channel()))
+		if (!is_sounding_on(voice, channel))
 			continue;
 		if (is_sampled(voice))
 			apply_sampled_volume(voice, part);
 		else
-			apply_fm_channel_volume(voice, part);
+			apply_fm_volume(voice, part);
 	}
+}
+
+/* CC 7, the volume of part, and of its channel's voices that sound. */
+static void set_part_volume(uint8_t control_value, struct midi_part *part)
+{
+	part->volume = volume_of(control_value);
+	set_effective_volume(part);
+	apply_part_volume(part, message_channel());
 }
 
 /* CC 0x10, the music's volume: the first 8 parts' volumes, and their voices that sound. */
 static void set_music_volume(uint8_t control_value)
 {
 	struct midi_part *part = NULL;
-	const struct voice *voice = NULL;
 
 	sound->music_volume = volume_of(control_value);
 	for (part = sound->midi_parts; part < &sound->midi_parts[MUSIC_PARTS]; part++)
 	{
 		set_effective_volume(part);
-		for (voice = sound->voices; voice < VOICES_END; voice++)
-		{
-			if (!is_sounding_on(voice, part->midi_channel))
-				continue;
-			if (is_sampled(voice))
-				apply_sampled_volume(voice, part);
-			else
-				apply_fm_music_volume(voice, part);
-		}
+		apply_part_volume(part, part->midi_channel);
 	}
 }
 
@@ -298,7 +308,7 @@ static void set_pedal(uint8_t control_value)
 	const uint8_t channel = message_channel();
 	struct voice *voice = NULL;
 
-	if (control_value >= 0x40u)
+	if (control_value >= PEDAL_DOWN)
 	{
 		sound->channel_controls[channel] |= CHANNEL_PEDAL;
 		return;
@@ -312,7 +322,7 @@ static void set_pedal(uint8_t control_value)
 		else
 			release_held_fm_voice(voice);
 	}
-	sound->channel_controls[channel] &= (uint8_t)~CHANNEL_PEDAL;
+	sound->channel_controls[channel] &= ~CHANNEL_PEDAL;
 }
 
 /* CC 0x50: every voice stopped, and the channels' controls and bends as at the start (the original's bug: only the first
@@ -326,9 +336,9 @@ static void stop_all_voices(uint8_t control_value)
 	for (voice = sound->voices; voice < FM_VOICES_START; voice++)
 	{
 		if ((voice->flags & VOICE_SOUNDING) != 0u
-			&& (control_value != 0x7Eu || (voice->flags & VOICE_DRUM) == 0u || voice->midi_channel == DRUM_CHANNEL))
+			&& (control_value != STOP_FOR_FADE || (voice->flags & VOICE_DRUM) == 0u || voice->midi_channel == DRUM_CHANNEL))
 			stop_pcm_voice(voice);
-		if (control_value == 0x7Eu)
+		if (control_value == STOP_FOR_FADE)
 			break;
 	}
 	for (voice = FM_VOICES_START; voice < VOICES_END; voice++)
@@ -428,35 +438,35 @@ static void change_control(uint8_t controller, uint8_t control_value, struct mid
 {
 	switch (controller)
 	{
-	case 0x01:
+	case CC_MODULATION:
 		set_modulation(control_value);
 		break;
-	case 0x07:
+	case CC_VOLUME:
 		set_part_volume(control_value, part);
 		break;
-	case 0x10:
+	case CC_MUSIC_VOLUME:
 		set_music_volume(control_value);
 		break;
-	case 0x11:
+	case CC_VIBRATO_PRESET:
 		set_vibrato_preset(control_value);
 		break;
-	case 0x20:
+	case CC_MUSIC_PARTS:
 		load_music_parts(control_value);
 		break;
-	case 0x40:
+	case CC_SUSTAIN_PEDAL:
 		set_pedal(control_value);
 		break;
-	case 0x50:
+	case CC_STOP_VOICES:
 		stop_all_voices(control_value);
 		break;
-	case 0x51:
+	case CC_MARK_NOTE:
 		mark_note(control_value);
 		break;
-	case 0x7B:
+	case CC_ALL_NOTES_OFF:
 		stop_channel_samples();
 		stop_channel_fm_notes(control_value);
 		break;
-	case 0x80:
+	case CC_FM_NOTES_OFF:
 		stop_channel_fm_notes(control_value);
 		break;
 	}
@@ -466,35 +476,27 @@ static void change_control(uint8_t controller, uint8_t control_value, struct mid
    0xA0 and 0xD0 do nothing. first_byte is the message's status, or its first data byte under running status. */
 void play_midi_message(uint8_t first_byte, struct midi_part *part)
 {
-	const uint8_t data_byte = (first_byte & 0x80u) != 0u ? read_midi_byte() : first_byte;
+	const uint8_t data_byte = (first_byte & MIDI_STATUS_BIT) != 0u ? read_midi_byte() : first_byte;
 
-	switch (sound->midi_status & 0xF0u)
+	switch (sound->midi_status & MIDI_COMMAND)
 	{
-	case 0x80:
-		sound->note_code = note_codes[(uint8_t)(part->transpose + data_byte)];
+	case MIDI_NOTE_OFF:
+		sound->note_code = note_code_of(part, data_byte);
 		note_off(part);
 		break;
-	case 0x90:
+	case MIDI_NOTE_ON:
 		note_on(data_byte, part);
 		break;
-	case 0xB0:
+	case MIDI_CONTROL_CHANGE:
 		change_control(data_byte, read_midi_byte(), part);
 		break;
-	case 0xC0:
+	case MIDI_PROGRAM_CHANGE:
 		part->program = data_byte;
 		break;
-	case 0xE0:
+	case MIDI_PITCH_BEND:
 		bend_channel(read_midi_byte() << 7 | data_byte, part);
 		break;
 	}
-}
-
-/* Unused: a drum note on that, for MIDI note 0x2C, looked for a sample voice with the note 0xCA and did nothing with it;
-   every note goes on to allocate_sample_voice. */
-void scan_drum_note_voices(uint8_t note, uint8_t velocity, struct midi_part *part)
-{
-	(void)note;
-	allocate_sample_voice(velocity, part);
 }
 
 /* The sample voice to take when none is free: the one with the lowest allocation_order (the last of them), keyed off;
@@ -519,20 +521,19 @@ static uint16_t rate_in_octave(uint16_t rate, uint8_t note)
 {
 	const uint32_t octave = note >> 4;
 
-	return octave < 8u ? rate << octave : rate >> (16u - octave);
+	return octave < OCTAVES / 2u ? rate << octave : rate >> (OCTAVES - octave);
 }
 
 /* A sample note on for part: takes a free sample_voice, or steals one (drum notes off channel 15 get orders from 0xF0,
    stolen last); loads the sample and gives it the pitch (its note's, bend, detune and octave, or kit_pitch), the level
    and the pan; then its note on (the sampled_ events). The velocity is already in note_level. */
-void allocate_sample_voice(uint8_t velocity, struct midi_part *part)
+void allocate_sample_voice(const struct midi_part *part)
 {
 	const uint8_t channel = message_channel();
 	const bool is_drum = part->program >= FIRST_DRUM_KIT;
 	struct voice *voice = sound->voices;
 	uint16_t rate = 0;
 
-	(void)velocity;
 	while (voice < FM_VOICES_START && voice->flags != 0u)
 		voice++;
 	if (voice == FM_VOICES_START)
@@ -546,8 +547,8 @@ void allocate_sample_voice(uint8_t velocity, struct midi_part *part)
 	sound->pcm_voices_used++;
 	if (is_drum && channel != DRUM_CHANNEL)
 	{
-		voice->allocation_order |= 0xF0u;
-		sound->pcm_voices_used = (voice->allocation_order & 0xFu) + 1u;
+		voice->allocation_order |= DRUM_ORDER;
+		sound->pcm_voices_used = (voice->allocation_order & ORDER_OF_OTHERS) + 1u;
 	}
 	sampled_load(voice->number, sound->sample_or_patch, sound->pcm_channels_on);
 	voice->flags = is_drum ? VOICE_SOUNDING | VOICE_DRUM : VOICE_SOUNDING;
@@ -596,7 +597,7 @@ struct voice *find_note_voice(struct voice *first, const struct voice *end)
 
 	for (voice = first; voice < end; voice++)
 		if (voice->midi_channel == message_channel() && voice->note == sound->note_code
-			&& (voice->flags & VOICE_HELD) == 0u && (voice->flags & 0x7Fu) != 0u)
+			&& (voice->flags & VOICE_HELD) == 0u && (voice->flags & VOICE_IN_USE) != 0u)
 			return voice;
 	return NULL;
 }
@@ -610,7 +611,7 @@ void retune_voice(const struct midi_part *part, const struct voice *voice)
 	if (!is_sampled(voice))
 	{
 		pitch = fm_fnumber(NOTE_SEMITONE(voice->note), sound->pitch_bend) + part->fm_detune;
-		synth_retune(voice->number, pitch + ((voice->note & 0xF0u) << 7));
+		synth_retune(voice->number, pitch + ((voice->note & NOTE_OCTAVE) << 7));
 		return;
 	}
 	sampled_voice(voice->number);
@@ -629,14 +630,4 @@ uint8_t read_midi_byte(void)
 {
 	sound->midi_queue_read++;
 	return sound->midi_queue[sound->midi_queue_read];
-}
-
-/* Unused: an empty function, a lone return left after receive_midi_byte's own. */
-void receive_midi_byte_spare_return_1(void)
-{
-}
-
-/* Unused: an empty function, a second lone return left after receive_midi_byte, before send_midi_byte. */
-void receive_midi_byte_spare_return_2(void)
-{
 }

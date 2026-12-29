@@ -5,7 +5,7 @@ Description: writes the game's assets pack, what the game loads when it starts: 
              has it
 Version:     0.1.0
 Created:     20-10-2026
-Modified:    20-10-2026
+Modified:    28-12-2026
 Author:      Sebastian Toyos
 
 Usage: python tools/make_pack.py [pack]           write the pack (default build/bin/segasonic.assets)
@@ -84,9 +84,9 @@ def data_entries(asset):
 
 
 def tile_entries(asset):
-    rows, _ = asset_formats.read_png_indexed(ROOT / asset["path"])
-    data = asset_formats.tiles_from_sheet(rows, asset["columns"], asset["size"] // asset_formats.TILE_BYTES)
-    yield KIND_BYTES, Path(asset["path"]).stem, asset["offset"], data
+    """Every stretch of every tile sheet (as extract_assets.build_tile_rom puts them)."""
+    for sheet, index, first, data in extract_assets.tile_sheet_stretches(ROOT / asset["path"]):
+        yield KIND_BYTES, f"{sheet}[{index}]", first * asset_formats.TILE_BYTES, data
 
 
 def sprite_entries(asset):
@@ -122,7 +122,7 @@ def synth_entries(asset):
 ENTRIES = {
     "program_data": data_entries,
     "sound_data": data_entries,
-    "tiles_16x16x4": tile_entries,
+    "tile_sheets": tile_entries,
     "sprite_frames": sprite_entries,
     "pcm_samples": sample_entries,
     "synth_samples": synth_entries,
@@ -337,7 +337,7 @@ def layout_text(name, entries):
              " *                 of the player's ROM set (game_extract.c)",
              " *    Version:     0.1.0",
              " *    Created:     20-10-2026",
-             " *    Modified:    20-10-2026",
+             " *    Modified:    28-12-2026",
              " *    Author:      Sebastian Toyos",
              " *",
              " *    license:BSD-3-Clause",

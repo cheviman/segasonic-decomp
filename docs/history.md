@@ -43,3 +43,12 @@ How the decompilation got where it is, condensed from the journal the README kep
   a structure of the C's own, made by the loader from the assets, and the sound program's data the same. The last functions
   with something of the CPU were cleaned by hand. The 98 scenarios are identical again, on PC and on PowerPC, in state,
   picture and sound.
+- **Only the game (28 December).** Until here the C also did what the original does by accident: values left in registers
+  and in objects' memory, reads past a table's end, the board's memory tests. They went out, each with a value of its own
+  in its place, and with them the variables nothing read. Every variable, member and table got its comment. With the
+  accidents put back on purpose, the scenarios are the ones of before, but for the operator's menu and a marker of the
+  map.
+- **As a person writes it (28 December).** File by file, what still read as the original's machine code: numbers that are a
+  picture, a palette, a kind or a state got their names, the casts the types do not need went out, long functions were
+  parted, what several objects do the same was written once. Each file was then reviewed apart, function by
+  function, beside the C of before: two mistakes in the whole, both corrected.

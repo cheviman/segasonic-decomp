@@ -3,7 +3,7 @@
  *    Description: shapes on the bitmap layer, mostly unused: triangles, quadrilaterals, circles, flood fill, saved rectangles, and the clipping the lines and rectangles use
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
@@ -16,6 +16,20 @@
 #define OUTCODE_RIGHT 2u
 #define OUTCODE_ABOVE 4u
 #define OUTCODE_BELOW 8u
+
+#define BOTH_NIBBLES 0x11u
+#define HIGH_BYTE 0xFF00u
+
+/* draw_circle's mask: two bits a point, the first point's at the top; whether it is always drawn, or drawn if
+   inside the window */
+#define SHOWN_ALWAYS 2u
+#define SHOWN_IF_INSIDE 1u
+#define PLOT_ALWAYS 0xAAAAu    /* the SHOWN_ALWAYS bit of every point */
+#define PLOT_IF_INSIDE 0x5555u
+#define POINTS_RIGHT 0xF00Fu   /* both bits of the points 0, 1, 6 and 7 */
+#define POINTS_LEFT 0x0FF0u    /* of 2 to 5 */
+#define POINTS_BELOW 0xFF00u   /* of 0 to 3 */
+#define POINTS_ABOVE 0x00FFu   /* of 4 to 7 */
 
 /* The lesser of two numbers. */
 static int32_t lesser(int32_t a, int32_t b)
@@ -48,21 +62,23 @@ struct polygon_edge
 /* an edge standing at x */
 static struct polygon_edge edge_at(int32_t x)
 {
-	return (struct polygon_edge){ x * 0x10000, 0 };
+	return (struct polygon_edge){ x * FIXED(1), 0 };
 }
 
 /* sets the edge's step to bring it to target_x in 'rows' rows */
 static void edge_aim(struct polygon_edge *edge, int32_t target_x, uint32_t rows)
 {
-	edge->step = divide_s32(target_x * 0x10000u - edge->x, rows);
+	edge->step = divide_s32(target_x * WHOLE_PIXEL - edge->x, rows);
 }
 
 /* the edge's x without its fraction; its sign is lost unless keep_sign */
 static int32_t edge_whole(const struct polygon_edge *edge, bool keep_sign)
 {
+	const uint32_t bits = edge->x;
+
 	if (keep_sign)
 		return edge->x >> 16;
-	return (uint32_t)edge->x >> 16;
+	return bits >> 16;
 }
 
 /* One row's span from left_x to right_x: the address moves along with the left end, then a row down */
@@ -131,7 +147,7 @@ static video_pixel fill_bytes(video_pixel address, uint32_t count, uint32_t patt
 static void fill_span_list(uint32_t span_count, uint8_t color)
 {
 	const struct polygon_span *span = game->bitmap_work.spans;
-	const uint32_t pattern = color * 0x1010101u;
+	const uint32_t pattern = color * EVERY_BYTE;
 	video_pixel address = 0;
 	int32_t length = 0;
 
@@ -326,8 +342,8 @@ static void fill_quad_straight_side(const struct sorted_corner corner[4], uint8_
 {
 	const struct sorted_corner top = corner[0], upper = corner[1], lower = corner[2], bottom = corner[3];
 	const uint32_t first_rows = upper.y - top.y + 1, rows = bottom.y - top.y + 1;
-	/* a negative top y lands elsewhere here than in the other cases (the original's bug) */
-	struct span_walk walk = { game->bitmap_work.spans, video_pixel_in(game->bitmap_address, (uint16_t)top.y * VIDEO_BITMAP_ROW, top.x), top.x };
+	const uint16_t top_row = top.y;    /* a negative y lands elsewhere here than in the other cases (the original's bug) */
+	struct span_walk walk = { game->bitmap_work.spans, video_pixel_in(game->bitmap_address, top_row * VIDEO_BITMAP_ROW, top.x), top.x };
 	struct polygon_edge left = edge_at(top.x), right = edge_at(top.x), upper_side, long_side;
 	struct polygon_edge *bent = NULL;
 
@@ -504,7 +520,7 @@ void draw_circle_polygon(int16_t center_x, int16_t center_y, int16_t radius, uin
 {
 	uint16_t *points = game->bitmap_work.points;
 	const uint32_t length = radius < 0 ? -radius : radius;
-	uint32_t line_color = color, unclipped_y = 0, step = 0, i = 0;
+	uint32_t step = 0, i = 0;
 
 	/* eight steps through the first octant of the sine table, each mirrored into the others */
 	for (step = 0; step < 8u; step++)
@@ -530,13 +546,13 @@ void draw_circle_polygon(int16_t center_x, int16_t center_y, int16_t radius, uin
 		points[down - 34u] = center_x - across;
 		/* this one is half a coordinate off: it is split over two neighbouring ones (the original's bug) */
 		last = center_y - across;
-		points[up + 65u] = (points[up + 65u] & 0xFFu) | (last << 8);
-		points[up + 66u] = (points[up + 66u] & 0xFF00u) | (last >> 8);
+		points[up + 65u] = (points[up + 65u] & LOW_BYTE) | (last << 8);
+		points[up + 66u] = (points[up + 66u] & HIGH_BYTE) | (last >> 8);
 		points[down - 1u] = last;
 	}
 	for (i = 0; i < 63u; i++)
-		draw_line(points[i + 1u], points[i + 2u], points[i], points[i + 1u], &line_color, &unclipped_y);
-	draw_line(points[63], points[64], points[0], points[1], &line_color, &unclipped_y);
+		draw_line(points[i + 1u], points[i + 2u], points[i], points[i + 1u], color);
+	draw_line(points[63], points[64], points[0], points[1], color);
 }
 
 /* The points draw_circle may draw for a circle around x, y, as its mask of 2 bits a point (the first point's
@@ -544,28 +560,28 @@ void draw_circle_polygon(int16_t center_x, int16_t center_y, int16_t radius, uin
 static uint16_t circle_points_visible(int16_t x, int16_t y, int32_t radius)
 {
 	const int16_t right = x + radius, left = x - radius, bottom = y + radius, top = y - radius;
-	uint16_t visible = 0xFFFFu;
+	uint16_t visible = PLOT_ALWAYS | PLOT_IF_INSIDE;
 
 	if (right < game->bitmap_window_left || game->bitmap_window_right < left
 		|| bottom < game->bitmap_window_top || game->bitmap_window_bottom < top)
 		return 0u;
 	/* leave out the points of the octants that cannot be inside the window, or need no test */
 	if (game->bitmap_window_right < right)
-		visible &= 0x5FF5u;
+		visible &= ~(PLOT_ALWAYS & POINTS_RIGHT);
 	if (left < game->bitmap_window_left)
-		visible &= ~0xAA0u;
+		visible &= ~(PLOT_ALWAYS & POINTS_LEFT);
 	if (game->bitmap_window_bottom < bottom)
-		visible &= 0x55FFu;
+		visible &= ~(PLOT_ALWAYS & POINTS_BELOW);
 	if (top < game->bitmap_window_top)
-		visible &= ~0xAAu;
+		visible &= ~(PLOT_ALWAYS & POINTS_ABOVE);
 	if (x < game->bitmap_window_left)
-		visible &= ~0x550u;
+		visible &= ~(PLOT_IF_INSIDE & POINTS_LEFT);
 	if (game->bitmap_window_right < x)
-		visible &= 0xAFFAu;
+		visible &= ~(PLOT_IF_INSIDE & POINTS_RIGHT);
 	if (y < game->bitmap_window_top)
-		visible &= ~0x55u;
+		visible &= ~(PLOT_IF_INSIDE & POINTS_ABOVE);
 	if (game->bitmap_window_bottom < y)
-		visible &= 0xAAFFu;
+		visible &= ~(PLOT_IF_INSIDE & POINTS_BELOW);
 	return visible;
 }
 
@@ -573,9 +589,9 @@ static uint16_t circle_points_visible(int16_t x, int16_t y, int32_t radius)
    only when it is inside the drawing window */
 static bool circle_point_shown(uint32_t bits, int32_t x, int32_t y)
 {
-	if ((bits & 2u) != 0u)
+	if ((bits & SHOWN_ALWAYS) != 0u)
 		return true;
-	return (bits & 1u) != 0u && get_point_outcode(x, y) == 0u;
+	return (bits & SHOWN_IF_INSIDE) != 0u && get_point_outcode(x, y) == 0u;
 }
 
 /* A point at 4 bpp: high_color in the byte's high nibble at odd x, low_color in its low one at even x */
@@ -584,9 +600,9 @@ static void plot_circle_point_4bpp(int32_t x, int32_t y, uint8_t high_color, uin
 	const video_pixel address = video_pixel_at_4bpp(game->bitmap_address, x >> 1, y);
 
 	if ((x & 1) != 0)
-		video_bitmap_write8(address, (video_bitmap_read8(address) & 0xFu) | high_color);
+		video_bitmap_write8(address, (video_bitmap_read8(address) & LOW_NIBBLE) | high_color);
 	else
-		video_bitmap_write8(address, (video_bitmap_read8(address) & 0xF0u) | low_color);
+		video_bitmap_write8(address, (video_bitmap_read8(address) & HIGH_NIBBLE) | low_color);
 }
 
 /* Unused: a midpoint circle of radius |radius| around x, y in color, eight points a step, none when it is
@@ -597,7 +613,7 @@ void draw_circle(int16_t x, int16_t y, int16_t radius, uint8_t color)
 	const int32_t size = radius < 0 ? -radius : radius;
 	const uint16_t visible = circle_points_visible(x, y, size);
 	const uint8_t high_color = color << 3;
-	const uint8_t low_color = color & 0xFu;
+	const uint8_t low_color = color & LOW_NIBBLE;
 	int32_t x_offset = size, y_offset = 0, error = size;
 	uint32_t i = 0;
 
@@ -616,7 +632,7 @@ void draw_circle(int16_t x, int16_t y, int16_t radius, uint8_t color)
 			{ x - x_offset, y - y_offset },
 			{ x + y_offset, y - x_offset },
 		};
-		const int32_t step = 2 * y_offset + 1;
+		const int32_t step = 2 * y_offset + 1;    /* number: the midpoint circle's error grows by two a row */
 		const bool inward = step > error;
 		uint16_t mask = visible;
 
@@ -701,7 +717,7 @@ static video_pixel flood_run_left_end(const struct flood_fill_area *area, int32_
 			address -= 2u;
 			if (fill_blocked(area, pixels >> 8))
 				return address + 2u;
-			if (fill_blocked(area, (uint8_t)pixels))
+			if (fill_blocked(area, pixels))
 				return address + 1u;
 		} while (--pairs != 0u);
 	}
@@ -735,7 +751,7 @@ static video_pixel flood_run_right_end(const struct flood_fill_area *area, int32
 			const uint16_t pixels = video_bitmap_read16(right);
 
 			right += 2u;
-			if (fill_blocked(area, (uint8_t)pixels))
+			if (fill_blocked(area, pixels))
 				return right - 3u;
 			if (fill_blocked(area, pixels >> 8))
 				return right - 2u;
@@ -778,6 +794,14 @@ static struct flood_run flood_fill_run(const struct flood_fill_area *area, int32
 	return run;
 }
 
+/* The rows a FLOOD_UP or FLOOD_DOWN byte steps: -1 or 1. */
+static int32_t rows_towards(uint8_t direction)
+{
+	const int8_t rows = direction;
+
+	return rows;
+}
+
 /* The record after one in the flood fill's queue, which goes round. */
 static struct flood_fill_record *flood_queue_after(struct flood_fill_record *record)
 {
@@ -803,7 +827,6 @@ static struct flood_run flood_fill_push_span(struct flood_fill_area *area, uint8
 	record->parent_right_x = game->flood_fill_push_parent_right_x;
 	record->parent_right_address = game->flood_fill_push_parent_right_address;
 	record->parent_left_x = game->flood_fill_push_parent_left_x;
-	record->parent_left_address = game->flood_fill_push_parent_left_address;
 	area->queue_next = flood_queue_after(record);
 	return run;
 }
@@ -875,10 +898,7 @@ static void flood_fill_queue_runs(struct flood_fill_area *area, uint8_t directio
 		x = run.right_x + 2;
 		address = run.right + 2u;
 		if (follow_left)
-		{
 			game->flood_fill_push_parent_left_x = x;
-			game->flood_fill_push_parent_left_address = address;
-		}
 	}
 }
 
@@ -888,7 +908,6 @@ static void flood_fill_keep_parent(void)
 	game->flood_fill_push_parent_right_x = game->flood_fill_right_x;
 	game->flood_fill_push_parent_right_address = game->flood_fill_right_address;
 	game->flood_fill_push_parent_left_x = game->flood_fill_left_x;
-	game->flood_fill_push_parent_left_address = game->flood_fill_left_address;
 }
 
 /* The row under or over the whole current span: every run not in the fill or border colour is queued */
@@ -896,7 +915,7 @@ static void flood_fill_scan_row(struct flood_fill_area *area, uint8_t direction,
 {
 	flood_fill_keep_parent();
 	flood_fill_queue_runs(area, direction, y, game->flood_fill_left_x,
-		video_pixel_below(game->flood_fill_left_address, (int8_t)direction),
+		video_pixel_below(game->flood_fill_left_address, rows_towards(direction)),
 		game->flood_fill_push_parent_right_x + 1, game->flood_fill_push_parent_right_x - 1, true);
 }
 
@@ -924,7 +943,7 @@ static void flood_fill_scan_row_skip_parent(struct flood_fill_area *area, uint8_
 	flood_fill_keep_parent();
 	if (game->flood_fill_parent_left_x > game->flood_fill_left_x)
 		flood_fill_queue_runs(area, direction, y, game->flood_fill_left_x,
-			video_pixel_below(game->flood_fill_left_address, (int8_t)direction),
+			video_pixel_below(game->flood_fill_left_address, rows_towards(direction)),
 			game->flood_fill_parent_left_x, game->flood_fill_parent_left_x - 2, false);
 	flood_fill_skip_parent_right(area, direction, y);
 }
@@ -932,7 +951,7 @@ static void flood_fill_scan_row_skip_parent(struct flood_fill_area *area, uint8_
 /* takes a queued span as the current one */
 static void flood_fill_take_span(const struct flood_fill_record *record)
 {
-	game->flood_fill_direction = record->direction_and_y & 0xFF;
+	game->flood_fill_direction = record->direction_and_y & UINT8_MAX;
 	game->flood_fill_y = record->direction_and_y >> 8;
 	game->flood_fill_right_x = record->right_x;
 	game->flood_fill_right_address = record->right_address;
@@ -941,7 +960,6 @@ static void flood_fill_take_span(const struct flood_fill_record *record)
 	game->flood_fill_parent_right_x = record->parent_right_x;
 	game->flood_fill_parent_right_address = record->parent_right_address;
 	game->flood_fill_parent_left_x = record->parent_left_x;
-	game->flood_fill_parent_left_address = record->parent_left_address;
 }
 
 /* Unused: scanline flood fill from seed_x, seed_y with fill_color up to border_color in the drawing window
@@ -962,7 +980,7 @@ void flood_fill(int16_t seed_x, int16_t seed_y, uint8_t fill_color, uint8_t bord
 	area.border_color = border_color;
 	if (fill_blocked(&area, video_bitmap_read8(seed)))
 		return;
-	area.fill_pattern = fill_color * 0x1010101u;
+	area.fill_pattern = fill_color * EVERY_BYTE;
 	area.window_left = game->bitmap_window_left;
 	area.window_right = game->bitmap_window_right;
 	area.window_top = game->bitmap_window_top;
@@ -1011,7 +1029,7 @@ static int32_t flood_run_left_4bpp(const struct flood_fill_area *area, video_pix
 			(*address)++;
 			return x + 2;
 		}
-		if (count-- == 1u || fill_blocked(area, pixels & 0xFu))
+		if (count-- == 1u || fill_blocked(area, pixels & LOW_NIBBLE))
 			return x + 1;
 		if (--count == 0u)
 			return x;
@@ -1038,7 +1056,7 @@ static int32_t flood_run_right_4bpp(const struct flood_fill_area *area, video_pi
 	{
 		x += 2;
 		pixels = video_bitmap_read8(cursor++);
-		if (fill_blocked(area, pixels & 0xFu))
+		if (fill_blocked(area, pixels & LOW_NIBBLE))
 			return x - 2;
 		if (count-- == 1u || fill_blocked(area, pixels >> 4))
 			return x - 1;
@@ -1053,14 +1071,14 @@ static int32_t flood_run_right_4bpp(const struct flood_fill_area *area, video_pi
    (the original's bug). */
 static void fill_span_at_point_fill_run(uint8_t fill_color, int32_t left_x, video_pixel fill_start, int32_t right_x)
 {
-	const uint32_t pattern = (fill_color & 0xFu) * 0x11111111u;
+	const uint32_t pattern = (fill_color & LOW_NIBBLE) * EVERY_NIBBLE;
 	video_pixel address = fill_start;
 	int32_t count = right_x - left_x, words = 0;
 	uint8_t pixels = 0;
 
 	if ((left_x & 1) != 0)
 	{
-		pixels = video_bitmap_read8(address) & 0xFu;
+		pixels = video_bitmap_read8(address) & LOW_NIBBLE;
 		pixels = (pixels << 4) | fill_color;
 		video_bitmap_write8(address, (pixels << 4) | (pixels >> 4));
 		address++;
@@ -1072,10 +1090,10 @@ static void fill_span_at_point_fill_run(uint8_t fill_color, int32_t left_x, vide
 	{
 		if (count == 0)
 		{
-			video_bitmap_write8(address, (video_bitmap_read8(address) & 0xF0u) | (fill_color & 0xFu));
+			video_bitmap_write8(address, (video_bitmap_read8(address) & HIGH_NIBBLE) | (fill_color & LOW_NIBBLE));
 			return;
 		}
-		video_bitmap_write8(address, fill_color * 0x11u);
+		video_bitmap_write8(address, fill_color * BOTH_NIBBLES);
 		address++;
 		count -= 2;
 	}
@@ -1102,7 +1120,7 @@ static void fill_span_at_point_fill_run(uint8_t fill_color, int32_t left_x, vide
 	video_bitmap_write8(address, pattern);
 	address++;
 	if ((count & 1) != 0)
-		video_bitmap_write8(address, (video_bitmap_read8(address) & 0xF0u) | (fill_color & 0xFu));
+		video_bitmap_write8(address, (video_bitmap_read8(address) & HIGH_NIBBLE) | (fill_color & LOW_NIBBLE));
 }
 
 /* Unused: fills the one run through point_x, point_y up to border_color (nothing outside the drawing window
@@ -1125,7 +1143,7 @@ void fill_span_at_point(int16_t point_x, int16_t point_y, uint8_t fill_color, ui
 		address = video_pixel_at(game->bitmap_address, point_x, point_y);
 		if (fill_blocked(&area, video_bitmap_read8(address)))
 			return;
-		area.fill_pattern = fill_color * 0x1010101u;
+		area.fill_pattern = fill_color * EVERY_BYTE;
 		area.window_left = game->bitmap_window_left;
 		area.window_right = game->bitmap_window_right;
 		flood_fill_run(&area, point_x, address);
@@ -1135,7 +1153,7 @@ void fill_span_at_point(int16_t point_x, int16_t point_y, uint8_t fill_color, ui
 	point_pixel = video_bitmap_read8(address);
 	if ((point_x & 1) != 0)
 		point_pixel >>= 4;
-	if (fill_blocked(&area, point_pixel & 0xFu))
+	if (fill_blocked(&area, point_pixel & LOW_NIBBLE))
 		return;
 	left_x = flood_run_left_4bpp(&area, &address);
 	right_x = flood_run_right_4bpp(&area, right_cursor);
@@ -1143,7 +1161,7 @@ void fill_span_at_point(int16_t point_x, int16_t point_y, uint8_t fill_color, ui
 }
 
 /* Puts two numbers in order. */
-static void sort_pair(int16_t *low, int16_t *high)
+void sort_pair(int16_t *low, int16_t *high)
 {
 	const int16_t swapped = *low;
 
@@ -1168,7 +1186,11 @@ void save_bitmap_rect(int16_t left, int16_t top, int16_t right, int16_t bottom, 
 	if (game->bitmap_8bpp != 0u)
 		width *= 8u;
 	else
-		width += (uint8_t)(width * 4u) - (uint8_t)width;    /* only its low byte takes the product */
+	{
+		const uint8_t low = width, times_four = width * 4u;
+
+		width += times_four - low;    /* only its low byte takes the product */
+	}
 	buffer->row_bits = width;
 	buffer->rows = bottom - top + 1;
 	broken_code(__func__);
@@ -1200,26 +1222,24 @@ uint32_t get_point_outcode(int16_t x, int16_t y)
 }
 
 /* Moves the line's start dx along x: start_x += dx and start_y += (end_y - start_y) * dx / (end_x -
-   start_x), start_y kept when the line is vertical; unclipped_y gets start_y before the move. */
-static void clip_line_at_x(uint32_t end_x, uint32_t end_y, uint32_t dx, uint32_t *start_x, uint32_t *start_y, uint32_t *unclipped_y)
+   start_x), start_y kept when the line is vertical. */
+static void clip_line_at_x(uint32_t end_x, uint32_t end_y, uint32_t dx, uint32_t *start_x, uint32_t *start_y)
 {
 	const uint32_t line_dx = end_x - *start_x;
 	const uint32_t dy_scaled = (end_y - *start_y) * dx;
 
-	*unclipped_y = *start_y;
 	*start_x += dx;
 	if (line_dx != 0u)
 		*start_y += divide_s32(dy_scaled, line_dx);
 }
 
 /* Moves the line's start dy along y: start_y += dy and start_x += (end_x - start_x) * dy / (end_y -
-   start_y), start_x kept when the line is level; unclipped_y gets start_y before the move. */
-static void clip_line_at_y(uint32_t end_x, uint32_t end_y, uint32_t dy, uint32_t *start_x, uint32_t *start_y, uint32_t *unclipped_y)
+   start_y), start_x kept when the line is level. */
+static void clip_line_at_y(uint32_t end_x, uint32_t end_y, uint32_t dy, uint32_t *start_x, uint32_t *start_y)
 {
 	const uint32_t line_dy = end_y - *start_y;
 	const uint32_t dx_scaled = (end_x - *start_x) * dy;
 
-	*unclipped_y = *start_y;
 	*start_y += dy;
 	if (line_dy != 0u)
 		*start_x += divide_s32(dx_scaled, line_dy);
@@ -1227,44 +1247,43 @@ static void clip_line_at_y(uint32_t end_x, uint32_t end_y, uint32_t dy, uint32_t
 
 /* Moves the line's start onto the window edge its outcode names: top or bottom when a corner code also has
    left or right. Nothing when the start is inside, or its code has both left and right. */
-static void clip_line_start(uint32_t outcode, uint32_t end_x, uint32_t end_y, uint32_t *start_x, uint32_t *start_y, uint32_t *unclipped_y)
+static void clip_line_start(uint32_t outcode, uint32_t end_x, uint32_t end_y, uint32_t *start_x, uint32_t *start_y)
 {
 	switch (outcode)
 	{
 	case OUTCODE_LEFT:
-		clip_line_at_x(end_x, end_y, game->bitmap_window_left - *start_x, start_x, start_y, unclipped_y);
+		clip_line_at_x(end_x, end_y, game->bitmap_window_left - *start_x, start_x, start_y);
 		break;
 	case OUTCODE_RIGHT:
-		clip_line_at_x(end_x, end_y, game->bitmap_window_right - *start_x, start_x, start_y, unclipped_y);
+		clip_line_at_x(end_x, end_y, game->bitmap_window_right - *start_x, start_x, start_y);
 		break;
 	case OUTCODE_ABOVE:
 	case OUTCODE_ABOVE | OUTCODE_LEFT:
 	case OUTCODE_ABOVE | OUTCODE_RIGHT:
-		clip_line_at_y(end_x, end_y, game->bitmap_window_top - *start_y, start_x, start_y, unclipped_y);
+		clip_line_at_y(end_x, end_y, game->bitmap_window_top - *start_y, start_x, start_y);
 		break;
 	case OUTCODE_BELOW:
 	case OUTCODE_BELOW | OUTCODE_LEFT:
 	case OUTCODE_BELOW | OUTCODE_RIGHT:
-		clip_line_at_y(end_x, end_y, game->bitmap_window_bottom - *start_y, start_x, start_y, unclipped_y);
+		clip_line_at_y(end_x, end_y, game->bitmap_window_bottom - *start_y, start_x, start_y);
 		break;
 	}
 }
 
 /* Clips a line to the drawing window: moves its start onto the edge outcode names, then swaps the ends and
-   does the same with end_outcode, so the line comes back with its ends swapped; unclipped_y gets the last
-   moved end's y from before the move, and is left alone when no end moves. */
-void clip_line_to_window(uint32_t outcode, uint32_t end_outcode, uint32_t *start_x, uint32_t *start_y, uint32_t *end_x, uint32_t *end_y, uint32_t *unclipped_y)
+   does the same with end_outcode, so the line comes back with its ends swapped. */
+void clip_line_to_window(uint32_t outcode, uint32_t end_outcode, uint32_t *start_x, uint32_t *start_y, uint32_t *end_x, uint32_t *end_y)
 {
 	uint32_t swapped = 0;
 
-	clip_line_start(outcode, *end_x, *end_y, start_x, start_y, unclipped_y);
+	clip_line_start(outcode, *end_x, *end_y, start_x, start_y);
 	swapped = *start_x;
 	*start_x = *end_x;
 	*end_x = swapped;
 	swapped = *start_y;
 	*start_y = *end_y;
 	*end_y = swapped;
-	clip_line_start(end_outcode, *end_x, *end_y, start_x, start_y, unclipped_y);
+	clip_line_start(end_outcode, *end_x, *end_y, start_x, start_y);
 }
 
 /* Sorts the rectangle left, top, right, bottom and clips it to the drawing window: returns all four
@@ -1277,10 +1296,12 @@ uint32_t clip_rect_to_window(uint32_t *rect_left, uint32_t *rect_top, uint32_t *
 
 	sort_pair(&left, &right);
 	sort_pair(&top, &bottom);
+	const uint16_t unsigned_left = left, unsigned_top = top;
+
 	/* left and top are tested unsigned: a rectangle starting at a negative x or y counts as outside (the
 	   original's bug) */
-	if (game->bitmap_window_right < (uint16_t)left || right < game->bitmap_window_left
-		|| game->bitmap_window_bottom < (uint16_t)top || bottom < game->bitmap_window_top)
+	if (game->bitmap_window_right < unsigned_left || right < game->bitmap_window_left
+		|| game->bitmap_window_bottom < unsigned_top || bottom < game->bitmap_window_top)
 		return 0u;
 	if (left < game->bitmap_window_left)
 	{

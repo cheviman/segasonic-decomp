@@ -14,11 +14,16 @@
 #define SETTINGS_MAGIC 0x53333241u
 #define SEGA_MAGIC 0x41474553u
 
+#define CRC_TOP_BIT      0x80000000u
+#define CRC_POLYNOMIAL   0x10210000u    /* 0x1021, in the top half as the remainder is */
+#define CRC16_SEED       0xDEBDEB00u    /* DE BD EB, the three bytes before the data's first */
+#define DIP_MOVING_SEAT  1u             /* the DIP switch of port F that says the cabinet's seat moves */
+
 /* One byte's eight steps of the CRC-16 (polynomial 0x1021), the remainder kept in the top half. */
 static uint32_t crc16_byte_steps(uint32_t crc)
 {
 	for (uint32_t bit = 0; bit < 8; bit++)
-		crc = (crc & 0x80000000u) != 0u ? (crc << 1) ^ 0x10210000u : crc << 1;
+		crc = (crc & CRC_TOP_BIT) != 0u ? (crc << 1) ^ CRC_POLYNOMIAL : crc << 1;
 	return crc;
 }
 
@@ -35,11 +40,12 @@ uint32_t compute_crc16_strided(uint32_t count, const uint8_t *data, uint32_t byt
 	const uint32_t stride = byte_gap + 1u;
 	uint32_t crc = 0;
 
-	crc = (uint32_t)*data << 24;
+	crc = *data;
 	data += stride;
-	crc |= (uint32_t)*data << 16;
+	crc = crc << 8 | *data;
 	data += stride;
-	crc |= (uint32_t)*data << 8;
+	crc = crc << 8 | *data;
+	crc <<= 8;
 	count -= 3u;
 	do
 	{
@@ -96,7 +102,7 @@ void load_settings(void)
 		settings_reset(&record, default_settings);
 		settings_put(&record);
 	}
-	platform_saved_moving_seat_set(platform_buttons(PLATFORM_PORT_F) & 1u);
+	platform_saved_moving_seat_set(platform_buttons(PLATFORM_PORT_F) & DIP_MOVING_SEAT);
 	platform_bookkeeping_load(SAVED_BLOCK, &bookkeeping);
 	bookkeeping.rom_stamp = 0;    /* the bookkeeping is reset at its load */
 	platform_bookkeeping_store(SAVED_BLOCK, &bookkeeping);
@@ -200,11 +206,11 @@ void update_bookkeeping_checksum(void)
 	platform_bookkeeping_checksum_set(platform_bookkeeping_crc(&record));
 }
 
-/* CRC-16 (polynomial 0x1021, seeded with DE BD EB) of count bytes from data, with 8 more shifts at the
-   end. The settings', bookkeeping's and ranking's checks use it. */
+/* Unused: the CRC-16 (polynomial 0x1021, seeded with DE BD EB) of count bytes from data, with 8 more shifts at the
+   end. What saves the settings, the bookkeeping and the ranking works out theirs. */
 uint16_t compute_crc16(uint32_t count, const uint8_t *data)
 {
-	uint32_t crc = 0xDEBDEB00u;
+	uint32_t crc = CRC16_SEED;
 
 	for (uint32_t i = 0; i < count; i++)
 		crc = crc16_byte_steps(crc | data[i]);
@@ -235,7 +241,7 @@ void record_player_game(void)
 	{
 		const uint8_t status = game->player_statuses[player];
 
-		if ((int8_t)status < 0 || status == STATUS_LAST_HEALTH || status == STATUS_JOINING)
+		if (status >= STATUS_IN_PLAY || status == STATUS_LAST_HEALTH || status == STATUS_JOINING)
 			break;
 	}
 	if (player == 3u)

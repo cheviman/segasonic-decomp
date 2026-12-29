@@ -3,20 +3,31 @@
  *    Description: the object system: the object list, the free objects and pieces, allocating, linking and deleting objects, spawning them from the stage lists (by type, by handler, in groups led by a leader), and what the stage objects share
  *    Version:     0.1.0
  *    Created:     12-10-2026
- *    Modified:    26-12-2026
+ *    Modified:    28-12-2026
  *    Author:      Sebastian Toyos
  *
  *    SegaSonic The Hedgehog (arcade, 1993): the game in C.
  */
 #include "game.h"
 
-/* the object type table in the program's data: each type's part count and handler */
-
 /* object->flags that the shared names do not have */
 #define FLAG_DROPS_FLOORS   0x400000u      /* a crumbling floor under it falls at once */
 #define LEADER_STARTED      0x1u           /* a group leader's: its script has started */
 
-/* links from this one on name pieces, the ones below it objects */
+#define RANDOM_TABLE_SIZE      524288u        /* places random_position goes round */
+#define SPAWN_LIST_END         65535u         /* the position that ends a list of spawns */
+#define PIECE_COUNT            255            /* the pieces there are */
+#define NOBODY_DISTANCE        32767          /* a distance or direction with no player */
+#define LAST_SLOT              63u            /* of the group and bridge slots */
+#define FLOOR_BLOCK_NOT_NEAR   0xFFFFFFFFu    /* is_floor_block_off_screen's yes */
+
+/* the colour sets of what this file draws */
+#define PALETTE_EXPLOSION         0x86D0u
+#define PALETTE_EXPLOSION_MEDIUM  0x82A0u
+#define PALETTE_DEBRIS            0x8300u    /* the pieces that burst off an object */
+#define PALETTE_GREY_FLOOR        0x83A0u    /* a crumbling floor while the screen is grey */
+
+#define RING_PALETTE_FLIP         0x1u       /* in a released ring's palette: the colour set beside its own */
 
 /* init_object_fields: how much is cleared */
 enum object_clearing
@@ -42,11 +53,11 @@ void move_object_to_next_stage_slot(void)
 {
 	if (game->next_stage_slot_request != 0u)
 	{
-		current_object->x = (uint32_t)current_object->x - game->stage_link_from_x + game->stage_link_to_x;
-		current_object->y = (uint32_t)current_object->y - game->stage_link_from_y + game->stage_link_to_y;
+		current_object->x = current_object->x - game->stage_link_from_x + game->stage_link_to_x;
+		current_object->y = current_object->y - game->stage_link_from_y + game->stage_link_to_y;
 		current_object->previous_floor_z_int = current_object->previous_floor_z_int - game->stage_link_from_height + game->stage_link_to_height;
 		current_object->z_int = current_object->z_int - game->stage_link_from_height + game->stage_link_to_height;
-		current_object->previous_floor_block = (uint16_t)(current_object->previous_floor_block - game->stage_link_from_block + game->stage_link_to_block);
+		current_object->previous_floor_block = (uint16_t)(current_object->previous_floor_block - game->stage_link_from_block + game->stage_link_to_block);    /* cut: the block numbers are 16 bits */
 	}
 }
 
@@ -55,104 +66,101 @@ void move_object_to_next_stage_slot(void)
 uint32_t next_random(void)
 {
 	uint32_t position = game->random_position, i = 0;
-	uint16_t halves[2];
+	uint32_t halves[2];
 
 	for (i = 0; i < 2u; i++)
 	{
-		position = (position + platform_random(position)) & 0x7FFFFu;
+		position = (position + platform_random(position)) % RANDOM_TABLE_SIZE;
 		halves[i] = platform_random(position);
 	}
 	game->random_position = position;
-	return halves[0] | (uint32_t)halves[1] << 16;
+	return halves[0] | halves[1] << 16;
 }
 
 /* Unused: create_child_shadow at the frame's own size, in the floor shadow palette, without touching
    current_player. */
-void create_child_shadow_full_size(void)
+void create_child_shadow_full_size(struct object *object)
 {
 	struct object *shadow = NULL;
 
-	current_object->child = NULL;
+	object->child = NULL;
 	shadow = allocate_piece();
 	if (shadow != NULL)
 	{
 		shadow->sprite_flags = VIDEO_SPRITE_UNZOOMED;
-		shadow->sprite_palette = 0x9FFEu;
-		shadow->sprite_frame = 0x5D90u;
+		shadow->sprite_palette = PALETTE_SHADOW;
+		shadow->sprite_frame = PICTURE_EFFECTS_SHADOW_OVALS_2;
 		shadow->shadow_blink = 0u;
-		current_object->child = shadow;
-		shadow->parent = current_object;
+		object->child = shadow;
+		shadow->parent = object;
 	}
 }
 
 /* Unused: create_child_shadow in the floor shadow palette. */
-void create_child_shadow_floor_palette(uint16_t scale)
+void create_child_shadow_floor_palette(struct object *object, uint16_t scale)
 {
 	struct object *shadow = NULL;
 
-	current_object->child = NULL;
-	reflection_owner = current_object;
+	object->child = NULL;
 	shadow = allocate_piece();
 	if (shadow != NULL)
 	{
 		shadow->sprite_flags = VIDEO_SPRITE_DRAWN;
-		shadow->sprite_palette = 0x9FFEu;
-		shadow->sprite_frame = 0x5D90u;
+		shadow->sprite_palette = PALETTE_SHADOW;
+		shadow->sprite_frame = PICTURE_EFFECTS_SHADOW_OVALS_2;
 		shadow->sprite_scale = scale;
 		shadow->shadow_blink = 0u;
-		current_object->child = shadow;
-		shadow->parent = current_object;
+		object->child = shadow;
+		shadow->parent = object;
 	}
 }
 
-/* Gives the current object a shadow: a piece with the shadow sprite, at scale, whose parent is the object,
+/* Gives the object a shadow: a piece with the shadow sprite, at scale, whose parent is the object,
    kept as its child (none when no piece is free). */
-void create_child_shadow(uint16_t scale)
+void create_child_shadow(struct object *object, uint16_t scale)
 {
 	struct object *shadow = NULL;
 
-	current_object->child = NULL;
-	reflection_owner = current_object;
+	object->child = NULL;
 	shadow = allocate_piece();
 	if (shadow != NULL)
 	{
 		shadow->sprite_flags = VIDEO_SPRITE_DRAWN;
-		shadow->sprite_palette = 0x87A0u;
-		shadow->sprite_frame = 0x5D90u;
+		shadow->sprite_palette = PALETTE_SHADOW_PLAIN;
+		shadow->sprite_frame = PICTURE_EFFECTS_SHADOW_OVALS_2;
 		shadow->sprite_scale = scale;
 		shadow->shadow_blink = 0u;
-		current_object->child = shadow;
-		shadow->parent = current_object;
+		object->child = shadow;
+		shadow->parent = object;
 	}
 }
 
 /* Places the current object's shadow (its child piece) on its floor, under it, and queues it. For an object
-   that was on a platform the shadow takes the platform palette and is drawn every other frame; on the
-   skipped frames current_object is left on the shadow. */
+   that was on a platform the shadow takes the platform palette and is drawn every other frame. */
 void draw_child_shadow(void)
 {
-	if (current_object->floor_block < 0 || current_object->child == NULL)
+	struct object *const shadow = current_object->child;
+
+	if (current_object->floor_block < 0 || shadow == NULL)
 		return;
-	current_object = object_cursor->child;
-	current_object->screen_x = object_cursor->projected_x - game->view_x + object_cursor->sprite_offset_x;
-	current_object->screen_y = ((int32_t)((uint32_t)object_cursor->projected_y + object_cursor->floor_z) >> 16) - game->view_y + object_cursor->sprite_offset_y;
-	current_object->sprite_palette = 0x9FFEu;
-	if ((object_cursor->flags & FLAG_WAS_ON_PLATFORM) != 0u)
+	shadow->screen_x = current_object->projected_x - game->view_x + current_object->sprite_offset_x;
+	shadow->screen_y = point_to_screen(current_object->floor_z, current_object->projected_y) + current_object->sprite_offset_y;
+	shadow->sprite_palette = PALETTE_SHADOW;
+	if ((current_object->flags & FLAG_WAS_ON_PLATFORM) != 0u)
 	{
-		current_object->sprite_palette = 0x87A0u;
-		current_object->shadow_blink = ~current_object->shadow_blink;
-		if (current_object->shadow_blink != 0u)
+		shadow->sprite_palette = PALETTE_SHADOW_PLAIN;
+		shadow->shadow_blink = ~shadow->shadow_blink;
+		if (shadow->shadow_blink != 0u)
 			return;
 	}
-	queue_sprite_at_depth((uint16_t)(current_object->screen_y - 16));
-	current_object = object_cursor;
+	queue_sprite_at_depth(shadow, shadow->screen_y - 16);
 }
 
-/* Unused: 0 when the current object's floor block is one of those near the screen, else all ones (also when
+/* Unused: 0 when the object's floor block is one of those near the screen, else all ones (also when
    there are none). */
-uint32_t is_floor_block_off_screen(void)
+uint32_t is_floor_block_off_screen(struct object *object)
 {
-	uint16_t floor_block = current_object->floor_block;
+	uint16_t floor_block = object->floor_block;
 	uint32_t i = 0;
 
 	for (i = 0; i < game->nearby_floor_block_count; i++)
@@ -160,47 +168,47 @@ uint32_t is_floor_block_off_screen(void)
 		if (game->nearby_floor_blocks[i] == floor_block)
 			return 0u;
 	}
-	return 0xFFFFFFFFu;
+	return FLOOR_BLOCK_NOT_NEAR;
 }
 
-/* True when the current object is more than 32 outside the screen of 320 x 224. */
-bool is_off_screen(void)
+/* True when the object is more than 32 outside the screen of 320 x 224. */
+bool is_off_screen(struct object *object)
 {
-	return current_object->screen_x < -32 || current_object->screen_x >= 352 || current_object->screen_y < -32 || current_object->screen_y >= 256;
+	return object->screen_x < -32 || object->screen_x >= 352 || object->screen_y < -32 || object->screen_y >= 256;
 }
 
 /* is_off_screen with margin_x and margin_y in place of 32. */
-bool is_off_screen_margin(uint16_t margin_x, uint16_t margin_y)
+bool is_off_screen_margin(struct object *object, uint16_t margin_x, uint16_t margin_y)
 {
-	return 320u + margin_x * 2u <= (uint16_t)(current_object->screen_x + margin_x) || 224u + margin_y * 2u <= (uint16_t)(current_object->screen_y + margin_y);
+	return !in_span(object->screen_x + margin_x, SCREEN_WIDTH + margin_x * 2) || !in_span(object->screen_y + margin_y, SCREEN_HEIGHT + margin_y * 2);
 }
 
-/* True once the current object, having been on screen, is more than 32 outside it; while it is on the
+/* True once the object, having been on screen, is more than 32 outside it; while it is on the
    screen it is marked as seen (no margin until then). */
-bool check_left_screen(void)
+bool check_left_screen(struct object *object)
 {
-	return check_left_screen_margins(32u, 0u);
+	return check_left_screen_margins(object, 32u, 0u);
 }
 
 /* check_left_screen with margin instead of 32 once the object has been on screen (0 before). */
-bool check_left_screen_margin(uint16_t margin)
+bool check_left_screen_margin(struct object *object, uint16_t margin)
 {
-	return check_left_screen_margins(margin, 0u);
+	return check_left_screen_margins(object, margin, 0u);
 }
 
 /* check_left_screen with margin once the object has been on screen and unseen_margin before. */
-bool check_left_screen_margins(uint16_t margin, uint16_t unseen_margin)
+bool check_left_screen_margins(struct object *object, uint16_t margin, uint16_t unseen_margin)
 {
-	if ((current_object->flags & FLAG_SEEN_ON_SCREEN) == 0u)
+	if ((object->flags & FLAG_SEEN_ON_SCREEN) == 0u)
 		margin = unseen_margin;
-	if (320u + margin * 2u <= (uint16_t)(current_object->screen_x + margin) || 224u + margin * 2u <= (uint16_t)(current_object->screen_y + margin))
-		return (current_object->flags & FLAG_SEEN_ON_SCREEN) != 0u;
-	current_object->flags |= FLAG_SEEN_ON_SCREEN;
+	if (!in_span(object->screen_x + margin, SCREEN_WIDTH + margin * 2) || !in_span(object->screen_y + margin, SCREEN_HEIGHT + margin * 2))
+		return (object->flags & FLAG_SEEN_ON_SCREEN) != 0u;
+	object->flags |= FLAG_SEEN_ON_SCREEN;
 	return false;
 }
 
-/* allocate_object for code outside run_objects (the spawners the game modes run): it first reloads
-   first_object and last_object from first/last_object_address. */
+/* allocate_object for code outside run_objects (the spawners the game modes run): it first takes
+   first_object and last_object from the game state again. */
 struct object *allocate_object_outside_loop(void)
 {
 	first_object = game->first_object;
@@ -208,8 +216,8 @@ struct object *allocate_object_outside_loop(void)
 	return allocate_object();
 }
 
-/* delete_object for code outside run_objects: reloads first_object and last_object first, and stores
-   first_object and last_object back into first/last_object_address after. */
+/* delete_object for code outside run_objects: takes first_object and last_object from the
+   game state first, and keeps them there again after. */
 void delete_object_outside_loop(struct object *object)
 {
 	first_object = game->first_object;
@@ -235,7 +243,7 @@ void spawn_objects_by_handler(void)
 	record = game->handler_spawn_cursor;
 	if (record->position > game->scroll_position)
 		return;
-	if ((uint16_t)(game->scroll_position - record->position) >= 256u)
+	if (game->scroll_position - record->position >= 256)
 	{
 		game->handler_spawn_cursor = record + 1;
 		return;
@@ -243,28 +251,26 @@ void spawn_objects_by_handler(void)
 	object = allocate_object_outside_loop();
 	if (object == NULL)
 		return;
-	object->x_int = record->x;
-	object->x_fraction = 0u;
-	object->y_int = record->y;
-	object->y_fraction = 0u;
+	object->x = whole_pixels(record->x);
+	object->y = whole_pixels(record->y);
 	object->sprite_frame = record->handler_arg;
 	object->handler = record->handler;
 	game->handler_spawn_cursor = record + 1;
 }
 
-/* The electric fence starts a game off; its posts and the flame machine change electric_fence_state. */
+/* Puts the electric fence back in its first state; its posts and the flame machine change
+   electric_fence_state. */
 void reset_electric_fence(void)
 {
 	game->electric_fence_state = 0u;
 }
 
 /* Starts the stage's stage_spawns_by_type list: type_spawn_cursor at its start, type_spawn_stage =
-   stage; also clears string_count, stage_trigger_bits and unused_type_spawn_byte. */
+   stage; also clears string_count and stage_trigger_bits. */
 void start_spawns_by_type(void)
 {
 	game->type_spawn_stage = game->stage;
 	game->type_spawn_cursor = stage_spawns_by_type[game->stage];
-	game->unused_type_spawn_byte = 0u;
 	game->string_count = 0;
 	game->stage_trigger_bits = 0u;
 }
@@ -284,7 +290,7 @@ void spawn_objects_by_type(void)
 		return;
 	}
 	record = game->type_spawn_cursor;
-	if (record->position != 0xFFFFu && record->position < game->scroll_position)
+	if (record->position != SPAWN_LIST_END && record->position < game->scroll_position)
 	{
 		type = &object_types[record->object_type];
 		game->spawn_count = type->part_count;
@@ -292,15 +298,14 @@ void spawn_objects_by_type(void)
 		game->type_spawn_cursor = record + 1;
 		if (made != NULL)
 		{
-			current_object = made;
-			current_object->projected_x = record->projected_x;
-			current_object->projected_y = (uint32_t)record->projected_y << 16;
-			current_object->z = (uint32_t)record->z << 16;
-			current_object->flags = 0u;
-			current_object->handler = type->handler;
-			current_object->spawn_arg_1 = record->spawn_arg_1;
-			current_object->spawn_arg_2 = record->spawn_arg_2;
-			unproject_object();
+			made->projected_x = record->projected_x;
+			made->projected_y = whole_pixels(record->projected_y);
+			made->z = whole_pixels(record->z);
+			made->flags = 0u;
+			made->handler = type->handler;
+			made->spawn_arg_1 = record->spawn_arg_1;
+			made->spawn_arg_2 = record->spawn_arg_2;
+			unproject_object(made);
 		}
 	}
 	count_active_players();
@@ -317,50 +322,42 @@ void count_active_players(void)
 			game->active_player_count++;
 }
 
-/* Spawns an object (parent = object_cursor) with spawn_count - 1 pieces chained from it
+/* Spawns an object (parent = current_object) with spawn_count - 1 pieces chained from it
    (add_object_pieces), and returns it. NULL, with nothing spawned, when spawn_count <= 0 or there is no room.
    last (or *last NULL: none) is for a caller that spawns several: the end of the chain spawned before, where
    each spawn leaves its own. With no object free the original goes on for such a caller and sets that one up
    again as the new object. */
 struct object *spawn_object_with_pieces(struct object **last)
 {
-	struct object *again = last != NULL ? *last : NULL;
+	struct object *reused = last != NULL ? *last : NULL;
 	struct object *head = NULL, *end = NULL;
 	uint16_t piece_count = 0;
 
-	if ((int16_t)game->spawn_count <= 0)
-	{
-		current_object = object_cursor;
+	if (game->spawn_count <= 0)
 		return NULL;
-	}
 	first_object = game->first_object;
 	last_object = game->last_object;
 	piece_count = game->spawn_count - 1;
-	if ((game->free_object_count == 0 && again == NULL) || (piece_count != 0u && piece_count > game->free_piece_count))
-	{
-		current_object = object_cursor;
+	if ((game->free_object_count == 0 && reused == NULL) || (piece_count != 0u && piece_count > game->free_piece_count))
 		return NULL;
-	}
-	head = object_or_held(allocate_object(), again);
+	head = object_or_held(allocate_object(), reused);
 	init_object(head);
-	head->parent = object_cursor;
+	head->parent = current_object;
 	head->child = NULL;
 	end = head;
-	if (piece_count == 0u)
-		current_object = object_cursor;
-	else
+	if (piece_count != 0u)
 		add_object_pieces(head, piece_count, &end);
 	if (last != NULL && (piece_count != 0u || *last != NULL))
 		*last = end;
 	return head;
 }
 
-/* add_object_pieces with spawn_count pieces chained after object_cursor: the last of them, or NULL. */
+/* add_object_pieces with spawn_count pieces chained after current_object: the last of them, or NULL. */
 struct object *add_pieces_to_current_object(void)
 {
 	struct object *last = NULL;
 
-	if (!add_object_pieces(object_cursor, game->spawn_count, &last))
+	if (!add_object_pieces(current_object, game->spawn_count, &last))
 		return NULL;
 	return last;
 }
@@ -393,18 +390,17 @@ bool add_object_pieces(struct object *head, uint16_t piece_count, struct object 
 		} while (game->spawn_count != 0u);
 		*last = piece;
 	}
-	current_object = object_cursor;
 	return fits;
 }
 
-/* Takes spawn_count free objects chained as children (parent = object_cursor). */
+/* Takes spawn_count free objects chained as children (parent = current_object). */
 static void take_child_chain(void)
 {
 	struct object *object = allocate_object();
 
 	game->spawn_first = object;
 	game->spawn_last = object;
-	object->parent = object_cursor;
+	object->parent = current_object;
 	object->child = NULL;
 	init_object(object);
 	for (;;)
@@ -415,7 +411,7 @@ static void take_child_chain(void)
 		object = allocate_object();
 		init_object(object);
 		game->spawn_last->child = object;
-		object->parent = object_cursor;
+		object->parent = current_object;
 		object->child = NULL;
 	}
 }
@@ -425,7 +421,7 @@ static void take_child_chain(void)
    result go on with what the last spawn left there. */
 bool spawn_objects(struct object **first)
 {
-	const bool asked = (int16_t)game->spawn_count > 0;
+	const bool asked = game->spawn_count > 0;
 	const bool enough = game->spawn_count <= game->free_object_count;
 
 	if (asked)
@@ -436,7 +432,6 @@ bool spawn_objects(struct object **first)
 			take_child_chain();
 	}
 	*first = game->spawn_first;
-	current_object = object_cursor;
 	return asked && enough;
 }
 
@@ -474,7 +469,7 @@ void init_object_fields(struct object *object, uint8_t mode)
 	object->sprite_flags = SPRITE_ANCHOR_FEET;
 	object->sprite_frame = 0u;
 	object->sprite_palette = 0u;
-	object->sprite_scale = 0x100;
+	object->sprite_scale = SCALE_FULL;
 	object->sprite_layer = 0u;
 	object->screen_y = 0;
 	object->screen_x = 0;
@@ -490,17 +485,17 @@ void init_object_fields(struct object *object, uint8_t mode)
 	object->piece_step_timer = 0u;
 	object->projected_x = 0;
 	object->projected_y = 0;
-	memset(&object->move_object_projected, 0, sizeof *object - offsetof(struct object, move_object_projected));
+	memset(&object->projected_motion, 0, sizeof *object - offsetof(struct object, projected_motion));
 	if (mode != CLEAR_OBJECT)
 		return;
 	object->flags = 0u;
 	clear_object_fields(object, mode);
 }
 
-/* Unused: only the current object's speeds are cleared. */
-void clear_object_speeds(void)
+/* Unused: only the object's speeds are cleared. */
+void clear_object_speeds(struct object *object)
 {
-	clear_object_fields(current_object, CLEAR_SPEEDS);
+	clear_object_fields(object, CLEAR_SPEEDS);
 }
 
 /* Clears the speeds and, unless only those are asked for, the place, animation, box and the members each
@@ -556,73 +551,69 @@ void clear_object_fields(struct object *object, uint8_t mode)
 		object->fireball_lane_timer_2 = 0;
 		object->player = 0;
 		/* what each kind of object has of its own */
-		object->launched_ice = false;
 		memset(&object->group_member, 0, sizeof *object - offsetof(struct object, group_member));
 	}
 }
 
-/* speed_x adds up in projected_x_carry, whose whole pixels go to projected_x; projected_y + speed_y,
-   z + speed_z. The part of a pixel is kept in draw_depth: an object that starts to move takes the depth left
-   there for it. */
-static void add_projected_speed(void)
+/* speed_x adds up in projected_x_carry, whose whole pixels go to projected_x and whose part of a pixel stays
+   for the next frame; projected_y + speed_y, z + speed_z. */
+static void add_projected_speed(struct object *object)
 {
-	current_object->move_object_projected.projected_x_carry = (int32_t)((uint32_t)current_object->move_object_projected.projected_x_carry_int << 16 | current_object->draw_depth);
-	current_object->move_object_projected.projected_x_carry += current_object->speed_x;
-	current_object->projected_x += current_object->move_object_projected.projected_x_carry >> 16;
-	current_object->projected_y += current_object->speed_y;
-	current_object->z += current_object->speed_z;
-	current_object->move_object_projected.projected_x_carry &= 0xFFFF;
-	current_object->draw_depth = (uint16_t)current_object->move_object_projected.projected_x_carry;
+	object->projected_motion.projected_x_carry += object->speed_x;
+	object->projected_x += object->projected_motion.projected_x_carry >> 16;
+	object->projected_y += object->speed_y;
+	object->z += object->speed_z;
+	object->projected_motion.projected_x_carry &= FIXED(1) - 1;
 }
 
-/* Moves the current object in projected space (add_projected_speed), then unproject_object. */
-void move_object_projected(void)
+/* Moves the object in projected space (add_projected_speed), then unproject_object. */
+void move_object_projected(struct object *object)
 {
-	add_projected_speed();
-	unproject_object();
+	add_projected_speed(object);
+	unproject_object(object);
 }
 
-/* Works the current object's x and y out from projected_x and projected_y, the inverse of project_object;
+/* Works the object's x and y out from projected_x and projected_y, the inverse of project_object;
    then finds its floor and its screen position. */
-void unproject_object(void)
+void unproject_object(struct object *object)
 {
 	uint32_t scaled_x = 0, scaled_y = 0;
 
-	scaled_x = (uint32_t)current_object->projected_x << 8;
-	scaled_y = (uint32_t)(current_object->projected_y >> 16) << 9;
-	current_object->x = (scaled_x - scaled_y) * 0xB5u;
-	current_object->y = (scaled_y + scaled_x) * 0xB5u;
-	find_floor();
-	update_screen_position_no_offset();
+	scaled_x = object->projected_x * 256;
+	scaled_y = (object->projected_y >> 16) * 512;
+	object->x = (scaled_x - scaled_y) * COS_45;
+	object->y = (scaled_y + scaled_x) * COS_45;
+	find_floor(object);
+	update_screen_position_no_offset(object);
 }
 
-/* The current object's screen position from its projected one, without the sprite offsets
+/* The object's screen position from its projected one, without the sprite offsets
    update_screen_position adds. */
-void update_screen_position_no_offset(void)
+void update_screen_position_no_offset(struct object *object)
 {
-	current_object->screen_x = current_object->projected_x - game->view_x;
-	current_object->screen_y = ((int32_t)((uint32_t)current_object->projected_y + current_object->z) >> 16) - game->view_y;
+	object->screen_x = object->projected_x - game->view_x;
+	object->screen_y = point_to_screen(object->z, object->projected_y);
 }
 
 /* move_object_projected without unproject_object: x, y and the floor stay as they were and only
    screen_x/screen_y follow (without the sprite offsets). */
-void move_object_projected_no_floor(void)
+void move_object_projected_no_floor(struct object *object)
 {
-	add_projected_speed();
-	update_screen_position_no_offset();
+	add_projected_speed(object);
+	update_screen_position_no_offset(object);
 }
 
-/* 1 while the current object is within delete_if_off_screen's bounds, else 0. */
-uint8_t is_on_screen(void)
+/* 1 while the object is within delete_if_off_screen's bounds, else 0. */
+uint8_t is_on_screen(struct object *object)
 {
-	return current_object->screen_x >= -192 && current_object->screen_x <= 512 && current_object->screen_y >= -192 && current_object->screen_y <= 0x1A0;
+	return object->screen_x >= -192 && object->screen_x <= 512 && object->screen_y >= -192 && object->screen_y <= 416;
 }
 
 /* Deletes the current object and its children when it is far off the screen (192 past the left or the top,
    512 across or 416 down); true when it did. */
 bool delete_if_off_screen(void)
 {
-	if (is_on_screen())
+	if (is_on_screen(current_object))
 		return false;
 	return delete_object_and_children();
 }
@@ -630,7 +621,7 @@ bool delete_if_off_screen(void)
 /* Whether an object of a chain is a piece, which goes back to another list. */
 static bool is_piece(const struct object *object)
 {
-	return object >= &game->object_pieces[0] && object < &game->object_pieces[255];
+	return object >= &game->object_pieces[0] && object < &game->object_pieces[PIECE_COUNT];
 }
 
 /* The default handler: frees the current object's chain of children, objects and pieces, then the object,
@@ -640,9 +631,9 @@ bool delete_object_and_children(void)
 {
 	struct object *child = NULL;
 
-	if (object_cursor->child != NULL)
+	if (current_object->child != NULL)
 	{
-		game->deleted_child = object_cursor->child;
+		game->deleted_child = current_object->child;
 		for (;;)
 		{
 			if (!is_piece(game->deleted_child))
@@ -666,85 +657,71 @@ bool delete_object_and_children(void)
 	return true;
 }
 
-/* Copies object_cursor's x, y, projected_x, projected_y, z and floor_z into object. */
+/* Copies the current object's x, y, projected_x, projected_y, z and floor_z into object. */
 void copy_position_to(struct object *object)
 {
-	object->x = object_cursor->x;
-	object->y = object_cursor->y;
-	object->projected_x = object_cursor->projected_x;
-	object->projected_y = object_cursor->projected_y;
-	object->z = object_cursor->z;
-	object->floor_z = object_cursor->floor_z;
+	object->x = current_object->x;
+	object->y = current_object->y;
+	object->projected_x = current_object->projected_x;
+	object->projected_y = current_object->projected_y;
+	object->z = current_object->z;
+	object->floor_z = current_object->floor_z;
 }
 
-/* The current object's screen_x and screen_y = object_cursor's + offset_x and offset_y. */
-void place_sprite_near_cursor(uint16_t offset_x, uint16_t offset_y)
+/* The object's screen_x and screen_y = the current one's + offset_x and offset_y. */
+void place_sprite_near_current(struct object *object, uint16_t offset_x, uint16_t offset_y)
 {
-	current_object->screen_x = object_cursor->screen_x + offset_x;
-	current_object->screen_y = object_cursor->screen_y + offset_y;
+	object->screen_x = current_object->screen_x + offset_x;
+	object->screen_y = current_object->screen_y + offset_y;
 }
 
-/* Copies the current object's projected_x, projected_y, z and floor_z into object_cursor (x and y are
-   left alone). */
-void copy_position_to_cursor(void)
+/* The current object takes other's projected_x, projected_y, z and floor_z (x and y are left alone). */
+void take_projected_position_of(const struct object *other)
 {
-	object_cursor->projected_x = current_object->projected_x;
-	object_cursor->projected_y = current_object->projected_y;
-	object_cursor->z = current_object->z;
-	object_cursor->floor_z = current_object->floor_z;
+	current_object->projected_x = other->projected_x;
+	current_object->projected_y = other->projected_y;
+	current_object->z = other->z;
+	current_object->floor_z = other->floor_z;
 }
 
-/* The current object takes object_cursor's x, y, projected_x, projected_y, z and floor_z. */
-void copy_position_from_cursor(void)
-{
-	current_object->x = object_cursor->x;
-	current_object->y = object_cursor->y;
-	current_object->projected_x = object_cursor->projected_x;
-	current_object->projected_y = object_cursor->projected_y;
-	current_object->z = object_cursor->z;
-	current_object->floor_z = object_cursor->floor_z;
-}
-
-/* The current object's screen_x and screen_y = object_cursor's. Its only caller, draw_eel_piece_parts,
+/* The object's screen_x and screen_y = the current one's. Its only caller, draw_eel_piece_parts,
    is unused. */
-void copy_screen_position_from_cursor(void)
+void copy_screen_position_to(struct object *object)
 {
-	current_object->screen_x = object_cursor->screen_x;
-	current_object->screen_y = object_cursor->screen_y;
+	object->screen_x = current_object->screen_x;
+	object->screen_y = current_object->screen_y;
 }
 
 /* Distance and angle to each player in play, into the per-player and nearest_player variables. The object's
-   direction is then the last angle worked out plus direction_to_player_offsets[nearest_player], or
-   direction_if_nobody plus that offset with no player in play.
+   direction is then the last angle worked out (0 with no player in play) plus
+   direction_to_player_offsets[nearest_player].
    The original's bug: the offset (28-32) is not that player's angle, so it does not face the nearest one. */
-void face_nearest_player(uint16_t direction_if_nobody)
+void face_nearest_player(struct object *object)
 {
 	uint16_t *const direction_to_player[3] = { &game->direction_to_player_1, &game->direction_to_player_2, &game->direction_to_player_3 };
 	int16_t *const distance_to_player[3] = { &game->distance_to_player_1, &game->distance_to_player_2, &game->distance_to_player_3 };
 	const struct object *player_object = NULL;
-	uint16_t direction = direction_if_nobody;
+	uint16_t direction = 0;
 	int16_t dx = 0, dy = 0, distance = 0;
 	int i = 0, nearest = 0;
 
-	game->nearest_player_distance = 32767;
+	game->nearest_player_distance = NOBODY_DISTANCE;
 	for (i = 2; i >= 0; i--)
 	{
 		player_object = game->players[i].object;
 		if ((player_object->flags & FLAG_OUT_OF_PLAY) != 0u)
 		{
-			*distance_to_player[i] = 32767;
-			*direction_to_player[i] = 32767u;
+			*distance_to_player[i] = NOBODY_DISTANCE;
+			*direction_to_player[i] = NOBODY_DISTANCE;
 			continue;
 		}
-		dx = player_object->projected_x - current_object->projected_x;
-		dy = player_object->projected_y_int - current_object->projected_y_int;
-		distance = square_root((uint32_t)(dx * dx) + (uint32_t)(dy * dy));
+		dx = player_object->projected_x - object->projected_x;
+		dy = player_object->projected_y_int - object->projected_y_int;
+		distance = square_root(dx * dx + dy * dy);
 		if (distance <= game->nearest_player_distance)
 		{
 			game->nearest_player = i;
 			game->nearest_player_distance = distance;
-			game->nearest_player_dx = dx;
-			game->nearest_player_dy = dy;
 		}
 		*distance_to_player[i] = distance;
 		direction = angle_of_vector(dy, dx);
@@ -752,24 +729,22 @@ void face_nearest_player(uint16_t direction_if_nobody)
 	}
 	nearest = game->nearest_player;
 	player_object = game->players[nearest].object;
-	game->nearest_player_z = player_object->z_int;
 	game->nearest_player_floor_z = player_object->floor_z_int;
 	direction += direction_to_player_offsets[nearest];
-	current_object->direction = direction;
-	game->direction_to_nearest_player = direction;
+	object->direction = direction;
 }
 
 /* nearest_player_distance = the smallest |player x - x| (whole x) over the three players, in the game or
    not. */
-void find_nearest_player_x(void)
+void find_nearest_player_x(struct object *object)
 {
 	int16_t distance_x = 0;
 	int i = 0;
 
-	game->nearest_player_distance = 32767;
+	game->nearest_player_distance = NOBODY_DISTANCE;
 	for (i = 2; i >= 0; i--)
 	{
-		distance_x = game->players[i].object->x_int - current_object->x_int;
+		distance_x = game->players[i].object->x_int - object->x_int;
 		if (distance_x < 0)
 			distance_x = -distance_x;
 		if (distance_x <= game->nearest_player_distance)
@@ -777,116 +752,116 @@ void find_nearest_player_x(void)
 	}
 }
 
-/* The current object's direction = the angle to target (projected coordinates), then distance_to_object. */
-void face_object(struct object *target)
+/* The object's direction = the angle to target (projected coordinates), then distance_to_object. */
+void face_object(struct object *object, struct object *target)
 {
-	direction_to_object(target);
-	distance_to_object(target);
+	direction_to_object(object, target);
+	distance_to_object(object, target);
 }
 
-/* nearest_player_distance = the distance from the current object to target (square_root of dx * dx + dy
+/* nearest_player_distance = the distance from the object to target (square_root of dx * dx + dy
    * dy, projected coordinates). */
-void distance_to_object(struct object *target)
+void distance_to_object(struct object *object, struct object *target)
 {
-	int16_t dx = target->projected_x - current_object->projected_x;
-	int16_t dy = target->projected_y_int - current_object->projected_y_int;
+	int16_t dx = target->projected_x - object->projected_x;
+	int16_t dy = target->projected_y_int - object->projected_y_int;
 
-	game->nearest_player_distance = square_root((uint32_t)(dx * dx) + (uint32_t)(dy * dy));
+	game->nearest_player_distance = square_root(dx * dx + dy * dy);
 }
 
-/* The current object's direction = the angle (angle_of_vector) to target in projected coordinates. */
-void direction_to_object(struct object *target)
+/* The object's direction = the angle (angle_of_vector) to target in projected coordinates. */
+void direction_to_object(struct object *object, struct object *target)
 {
-	int16_t dx = target->projected_x - current_object->projected_x;
-	int16_t dy = target->projected_y_int - current_object->projected_y_int;
+	int16_t dx = target->projected_x - object->projected_x;
+	int16_t dy = target->projected_y_int - object->projected_y_int;
 
-	current_object->direction = angle_of_vector(dy, dx);
+	object->direction = angle_of_vector(dy, dx);
 }
 
-/* |dx| and |dy| (whole x and y) from the current object to target, also kept in distance_to_player_1 and
+/* |dx| and |dy| (whole x and y) from the object to target, also kept in distance_to_player_1 and
    distance_to_player_2. */
-struct xy_distance distance_xy_to_object(struct object *target)
+struct xy_distance distance_xy_to_object(struct object *object, struct object *target)
 {
-	int16_t distance_x = target->x_int - current_object->x_int;
+	int16_t distance_x = target->x_int - object->x_int;
 	int16_t distance_y = 0;
 
 	if (distance_x < 0)
 		distance_x = -distance_x;
 	game->distance_to_player_1 = distance_x;
-	distance_y = target->y_int - current_object->y_int;
+	distance_y = target->y_int - object->y_int;
 	if (distance_y < 0)
 		distance_y = -distance_y;
 	game->distance_to_player_2 = distance_y;
 	return (struct xy_distance){ distance_x, distance_y };
 }
 
-/* Gravity for the current object: while z is not floor_z speed_z grows, and when the next step would reach
+/* Gravity for the object: while z is not floor_z speed_z grows, and when the next step would reach
    the floor it lands on it and stops; z itself is moved elsewhere. Returns the height left above the floor,
    0 on it. */
-int32_t fall_to_floor(void)
+int32_t fall_to_floor(struct object *object)
 {
-	if (current_object->z == current_object->floor_z)
-		current_object->speed_z = 0;
+	if (object->z == object->floor_z)
+		object->speed_z = 0;
 	else
 	{
-		current_object->speed_z += 0x6000u;
-		if ((int32_t)((uint32_t)current_object->z + current_object->speed_z) < current_object->floor_z)
-			return current_object->floor_z - current_object->z;
-		current_object->z = current_object->floor_z;
-		current_object->speed_z = 0;
+		object->speed_z += GRAVITY;
+		if (object->z + object->speed_z < object->floor_z)
+			return object->floor_z - object->z;
+		object->z = object->floor_z;
+		object->speed_z = 0;
 	}
 	return 0;
 }
 
-/* The current object's screen position = object_cursor's, moved down to its floor: the place for its shadow.
+/* The object's screen position = the current one's, moved down to its floor: the place for its shadow.
    Returns 255, the depth drawn first (under everything). */
-uint8_t place_sprite_at_cursor_floor(void)
+uint8_t place_sprite_at_current_floor(struct object *object)
 {
-	current_object->screen_x = object_cursor->screen_x;
-	current_object->screen_y = object_cursor->screen_y + object_cursor->floor_z_int - object_cursor->z_int;
+	object->screen_x = current_object->screen_x;
+	object->screen_y = current_object->screen_y + current_object->floor_z_int - current_object->z_int;
 	return 255u;
 }
 
 /* speed_x and speed_y of speed along direction (1024 to the turn). */
 void direction_to_speed(uint32_t speed, uint16_t direction, int32_t *speed_x, int32_t *speed_y)
 {
-	direction &= 0x3FFu;
-	*speed_x = (int32_t)(sine_table[direction] * speed) >> 6;
-	*speed_y = -((int32_t)(cosine_table[direction] * speed) >> 6);
+	direction &= DIRECTION_WRAP;
+	*speed_x = (int32_t)(sine_table[direction] * speed) >> 6;    /* cut: the product wraps in 32 bits and keeps its sign */
+	*speed_y = -((int32_t)(cosine_table[direction] * speed) >> 6);    /* cut: the same */
 }
 
-/* Hands back the current object's screen_y moved down by object_cursor's floor_z - z (whole pixels):
-   where object_cursor's floor is on the screen. */
-uint16_t cursor_floor_screen_y(void)
+/* Returns the object's screen_y moved down by the current one's floor_z - z (whole pixels):
+   where the current one's floor is on the screen. */
+uint16_t current_floor_screen_y(struct object *object)
 {
-	return object_cursor->floor_z_int - object_cursor->z_int + current_object->screen_y;
+	return current_object->floor_z_int - current_object->z_int + object->screen_y;
 }
 
 /* Unused: sets up a smaller explosion and then runs explode_object, which puts the big one over it. */
-void explode_object_medium(void)
+void explode_object_medium(struct object *object)
 {
-	current_object->explosion.frame_index = 15;
-	current_object->explosion.last_frame = 31;
-	current_object->sprite_palette = 0x82A0u;
-	current_object->handler = explosion_animate;
-	explode_object();
+	object->explosion.frame_index = 15;
+	object->explosion.last_frame = 31;
+	object->sprite_palette = PALETTE_EXPLOSION_MEDIUM;
+	object->handler = explosion_animate;
+	explode_object(object);
 }
 
-/* Turns the current object into the big explosion (explosion_animate), with its sound. */
-void explode_object(void)
+/* Turns the object into the big explosion (explosion_animate), with its sound. */
+void explode_object(struct object *object)
 {
-	current_object->explosion.frame_index = 31;
-	current_object->explosion.last_frame = 43;
-	current_object->sprite_palette = 0x86D0u;
-	current_object->handler = explosion_animate;
-	current_object->explosion.frame_toggle = 0u;
+	object->explosion.frame_index = 31;
+	object->explosion.last_frame = 43;
+	object->sprite_palette = PALETTE_EXPLOSION;
+	object->handler = explosion_animate;
+	object->explosion.frame_toggle = 0u;
 	play_sound(SOUND_EXPLOSION);
 }
 
 /* An explosion: the next of explosion_frames every other frame until last_frame, then removed. */
 void explosion_animate(void)
 {
-	unproject_object();
+	unproject_object(current_object);
 	current_object->explosion.frame_toggle = (current_object->explosion.frame_toggle + 1u) & 1u;
 	if (current_object->explosion.frame_toggle == 0u)
 	{
@@ -897,11 +872,11 @@ void explosion_animate(void)
 			return;
 		}
 	}
-	current_object->sprite_frame = explosion_frames[(uint8_t)current_object->explosion.frame_index];
-	queue_sprite();
+	current_object->sprite_frame = explosion_frames[current_object->explosion.frame_index];
+	queue_sprite(current_object);
 }
 
-/* Releases rings_to_release rings from object_cursor, one at a time: at its position, heading
+/* Releases rings_to_release rings from the current object, one at a time: at its position, heading
    released_ring_angle (spread at random with released_rings_random), each 16 frames after the last
    (released_ring_wait); released_ring_flip marks their palettes. It never checks that a ring was made: with
    none, the last one is set up again. */
@@ -911,17 +886,17 @@ void drop_rings(void)
 	uint16_t release_delay = 0;
 	uint16_t spread = 0;
 
-	if ((int16_t)game->rings_to_release <= 0)
+	if (game->rings_to_release <= 0)
 		return;
 	do
 	{
 		if (game->released_rings_random != 0u)
-			spread = next_random() & 0x7Fu;    /* drawn before the ring draws its own */
+			spread = next_random() % 128;    /* drawn before the ring draws its own */
 		ring = object_or_held(scatter_rings_random(1), ring);
 		if (ring == NULL)
 			return;    /* no object free for the first one */
 		copy_position_to(ring);
-		ring->parent = object_cursor;
+		ring->parent = current_object;
 		ring->animation_speed = 0;
 		ring->animation_timer = 0;
 		ring->speed_z_int++;
@@ -934,23 +909,22 @@ void drop_rings(void)
 		if (game->released_rings_random != 0u)
 		{
 			ring->speed += spread;
-			ring->direction += (spread & 0x3F) * 2 - 64;
+			ring->direction += spread % 64 * 2 - 64;
 		}
 		shadow = ring->child;
 		shadow->child = NULL;
 		if (game->released_ring_flip == 1u)
 		{
-			ring->sprite_palette = (ring->sprite_palette | 1u) ^ 0x8000u;
-			shadow->sprite_palette = (shadow->sprite_palette | 0x2000u) ^ 0x8000u;
+			ring->sprite_palette = (ring->sprite_palette | RING_PALETTE_FLIP) ^ PALETTE_MARK;
+			shadow->sprite_palette = (shadow->sprite_palette | PALETTE_GROUP_1) ^ PALETTE_MARK;
 		}
 		if (game->released_ring_flip == 2u)
 		{
-			ring->sprite_palette = (ring->sprite_palette | 0x4000u) ^ 0x8000u;
-			shadow->sprite_palette = (shadow->sprite_palette | 0x4000u) ^ 0x8000u;
+			ring->sprite_palette = (ring->sprite_palette | PALETTE_GROUP_2) ^ PALETTE_MARK;
+			shadow->sprite_palette = (shadow->sprite_palette | PALETTE_GROUP_2) ^ PALETTE_MARK;
 		}
 		game->rings_to_release--;
-	} while ((int16_t)game->rings_to_release > 0);
-	stale_depth = release_delay;
+	} while (game->rings_to_release > 0);
 }
 
 /* A released ring waiting release_delay frames, undrawn; then its sound, and on as released_ring_start. */
@@ -968,7 +942,7 @@ void released_ring_wait(void)
    released_ring_bounce. */
 void released_ring_start(void)
 {
-	current_object->move_object_projected.projected_x_carry_int = 0;
+	current_object->projected_motion.projected_x_carry_int = 0;
 	if (ring_pickup_delay_runs())
 	{
 		released_ring_move();
@@ -991,7 +965,7 @@ void released_ring_bounce(void)
 	}
 	if ((current_object->flags & FLAG_IN_WALL) != 0u)
 	{
-		current_object->direction = (current_object->direction + 768) & 0x3FF;
+		current_object->direction = (current_object->direction + DIRECTION_MINUS_X) & (DIRECTION_TURN - 1);
 		current_object->speed_x = 0;
 		current_object->speed_y = 0;
 	}
@@ -1011,23 +985,23 @@ void released_ring_move(void)
 {
 	int32_t bounce_speed = 0;
 
-	move_object_projected();
-	if (fall_to_floor() != 0)
+	move_object_projected(current_object);
+	if (fall_to_floor(current_object) != 0)
 		current_object->animation_frame += 3;
 	else
 	{
 		bounce_speed = current_object->scattered_ring.bounce_speed;
-		bounce_speed = bounce_speed - (bounce_speed >> 2) + 0x10000;
+		bounce_speed = bounce_speed - (bounce_speed >> 2) + FIXED(1);
 		current_object->scattered_ring.bounce_speed = bounce_speed;
 		current_object->speed_z = bounce_speed;
 	}
 	direction_to_speed(current_object->speed, current_object->direction, &current_object->speed_x, &current_object->speed_y);
-	animate();
+	animate(current_object);
 	if (current_object->animation_frame == 4u)
 		spawn_ring_glint();
-	queue_sprite_at_floor();
-	add_to_touchable_list();
-	add_to_rider_list();
+	queue_sprite_at_floor(current_object);
+	add_to_touchable_list(current_object);
+	add_to_rider_list(current_object);
 	draw_child_shadow();
 }
 
@@ -1050,15 +1024,15 @@ void spawn_debris(uint16_t count)
 		piece->z = current_object->z;
 		piece->z_int--;
 		piece->floor_z = current_object->floor_z;
-		piece->sprite_palette = 0x8300u;
+		piece->sprite_palette = PALETTE_DEBRIS;
 		piece->debris.last_frame = 9;
 		piece->debris.frame_timer = 3;
 		piece->debris.lifetime = 15;
 		roll = next_random();
-		piece->sprite_scale += roll & 0xFFu;
-		piece->speed_z = -0x40000 - (int32_t)(roll & 0x3FFFFu);
-		piece->direction = current_object->direction + (roll & 0xFFu);
-		piece->speed = current_object->speed + (roll & 0x3Fu);
+		piece->sprite_scale += roll % 256;
+		piece->speed_z = -FIXED(4) - roll % FIXED(4);
+		piece->direction = current_object->direction + roll % 256;
+		piece->speed = current_object->speed + roll % 64;
 		if ((roll & 1u) != 0u)
 		{
 			piece->debris.frame_index = 10;
@@ -1069,7 +1043,6 @@ void spawn_debris(uint16_t count)
 		piece = piece->child;
 		previous->child = NULL;
 	} while (piece != NULL);
-	stale_depth = -1;
 }
 
 /* A debris piece: removed off screen. In the air it gathers speed along its direction and steps through
@@ -1079,10 +1052,10 @@ void debris_fly(void)
 {
 	int32_t gain_x = 0, gain_y = 0;
 
-	move_object_projected();
+	move_object_projected(current_object);
 	if (delete_if_off_screen())
 		return;
-	if (fall_to_floor() != 0)
+	if (fall_to_floor(current_object) != 0)
 	{
 		direction_to_speed(current_object->speed, current_object->direction, &gain_x, &gain_y);
 		current_object->speed_x += gain_x;
@@ -1093,9 +1066,9 @@ void debris_fly(void)
 			current_object->debris.frame_index++;
 			if (current_object->debris.last_frame < current_object->debris.frame_index)
 				current_object->debris.frame_index -= 9;
-			current_object->sprite_frame = debris_frames[(uint8_t)current_object->debris.frame_index];
+			current_object->sprite_frame = debris_frames[current_object->debris.frame_index];
 		}
-		queue_sprite_at_floor();
+		queue_sprite_at_floor(current_object);
 		return;
 	}
 	current_object->speed_x = 0;
@@ -1106,7 +1079,7 @@ void debris_fly(void)
 		return;
 	}
 	if ((current_object->debris.lifetime & 1) == 0)
-		queue_sprite_at_floor();
+		queue_sprite_at_floor(current_object);
 }
 
 /* Spawns the stage's object_group_spawns records as the scroll reaches them: a row of members (stepped in
@@ -1126,11 +1099,11 @@ void spawn_object_groups(void)
 		record = game->group_spawn_cursor;
 		if (game->scroll_position < record->position)
 			return;
-		game->group_silent = 0u;
+		game->group_silent = false;
 		switch (record->kind)
 		{
 		case GROUP_SPAWN_ROW_SILENT:
-			game->group_silent = 0xFFu;    /* crumbling floor blocks then fall without sound */
+			game->group_silent = true;    /* crumbling floor blocks then fall without sound */
 			/* fall through */
 		case GROUP_SPAWN_ROW:
 			game->group_depth_step = 0;
@@ -1171,11 +1144,9 @@ void spawn_object_groups(void)
    group's leader, floor block and direction, and its number. */
 static void init_group_member(struct object *member, const struct stage_object_record *member_record)
 {
-	member->x_int = game->group_member_x;
-	member->x_fraction = 0u;
+	member->x = whole_pixels(game->group_member_x);
 	game->group_member_x += game->group_step_x;
-	member->y_int = game->group_member_y;
-	member->y_fraction = 0u;
+	member->y = whole_pixels(game->group_member_y);
 	game->group_member_y += game->group_step_y;
 	set_sprite_of_record(member, &member_record->sprite);
 	member->handler = member_record->handler;
@@ -1193,7 +1164,7 @@ static void init_group_member(struct object *member, const struct stage_object_r
 	member->member_number = game->group_member_number;
 	game->group_member_number++;
 	member->group_member.group_slot = game->group_slot_index;
-	member->spawn_arg_1_low = game->group_takes_slot;
+	member->rock_takes_slot = game->group_takes_slot;
 	member->animation_frame = 0u;
 	member->animation_timer = 0;
 	member->animation_speed = 6;
@@ -1205,23 +1176,22 @@ static void set_group_member_floor(struct object *member)
 {
 	const struct floor_block *block = floor_block_numbered(member->floor_block);
 	const struct floor_slope *slope = NULL;
-	uint32_t along = 0;
+	int32_t along = 0;
 
 	member->floor_slope = block->slope;
 	member->flags = 0u;
 	member->member_state = 0u;
 	if (game->group_depth_step != 0)
 		member->group_member.depth_offset += game->group_member_count * game->group_depth_step;
-	member->floor_z_int = block->height;
-	member->floor_z_fraction = 0u;
+	member->floor_z = whole_pixels(block->height);
 	if (block->slope != 0u)
 	{
 		slope = &floor_slopes[block->slope];
-		if ((slope->flags & 2u) == 0u)
-			along = (uint32_t)member->y - block->y_min;
+		if ((slope->flags & SLOPE_ALONG_X) == 0u)
+			along = member->y - block->y_min;
 		else
-			along = (uint32_t)member->x - block->x_min;
-		member->floor_z += (uint32_t)((int32_t)along >> 16) * slope->factor;
+			along = member->x - block->x_min;
+		member->floor_z += (along >> 16) * slope->factor;
 	}
 	member->z = member->floor_z;
 }
@@ -1236,7 +1206,7 @@ void build_group_row(const struct group_spawn_record *record)
 	struct object *member = NULL;
 	uint16_t slot = 0;
 
-	if ((uint16_t)(game->scroll_position - record->position) >= 256u)
+	if (game->scroll_position - record->position >= 256)
 	{
 		game->group_spawn_cursor = record + 1;
 		return;
@@ -1253,12 +1223,11 @@ void build_group_row(const struct group_spawn_record *record)
 	game->group_member_x = row->member_x;
 	game->group_member_y = row->member_y;
 	member_record = row->member;
-	game->group_record = member_record;
 	game->group_member_number = 0u;
 	if (game->group_takes_slot != 0u)
 	{
 		/* the first free group slot, or the last one */
-		for (slot = 0u; slot < 63u && game->group_slots[slot] != 0u; slot++)
+		for (slot = 0u; slot < LAST_SLOT && game->group_slots[slot] != 0u; slot++)
 			;
 		game->group_slots[slot] = 1u;
 		game->group_slot_index = slot;
@@ -1274,19 +1243,19 @@ void build_group_row(const struct group_spawn_record *record)
 	game->group_spawn_cursor = record + 1;
 }
 
-/* Whether leader, going along heading (enum heading), has passed the current object, or will within margin. */
-bool is_passed_by(const struct object *leader, uint32_t heading, int16_t margin)
+/* Whether leader, going along heading (enum heading), has passed the object, or will within margin. */
+bool is_passed_by(struct object *object, const struct object *leader, uint32_t heading, int16_t margin)
 {
 	switch (heading)
 	{
 	case HEADING_MINUS_Y:
-		return (int16_t)(leader->y_int - margin) <= current_object->y_int;
+		return span_start(leader->y_int, margin) <= object->y_int;
 	case HEADING_PLUS_X:
-		return current_object->x_int <= (int16_t)(leader->x_int + margin);
+		return object->x_int <= span_end(leader->x_int, margin);
 	case HEADING_MINUS_X:
-		return (int16_t)(leader->x_int - margin) <= current_object->x_int;
+		return span_start(leader->x_int, margin) <= object->x_int;
 	default:
-		return current_object->y_int <= (int16_t)(leader->y_int + margin);
+		return object->y_int <= span_end(leader->y_int, margin);
 	}
 }
 
@@ -1307,14 +1276,14 @@ bool has_reached(const struct object *object, uint32_t quarter, int16_t coordina
 	}
 }
 
-/* Whether the current object, a chaser, is on its side of screen_threshold: left of it going down y or x, else right. */
-bool chaser_past_threshold(void)
+/* Whether the object, a chaser, is on its side of screen_threshold: left of it going down y or x, else right. */
+bool chaser_past_threshold(struct object *object)
 {
-	const uint32_t quarter = current_object->direction >> 8;
+	const uint32_t quarter = object->direction / DIRECTION_QUARTER;
 
 	if (quarter == QUARTER_Y_DOWN || quarter == QUARTER_X_DOWN)
-		return current_object->screen_x <= current_object->chaser.screen_threshold;
-	return current_object->screen_x >= current_object->chaser.screen_threshold;
+		return object->screen_x <= object->chaser.screen_threshold;
+	return object->screen_x >= object->chaser.screen_threshold;
 }
 
 /* A crumbling floor block that has not started to fall: it cracks as its leader comes near and falls once
@@ -1323,14 +1292,14 @@ static void crumbling_floor_stand(void)
 {
 	struct object *leader = NULL;
 
-	update_screen_position();
-	if (game->grey_screen_active != 0u)
+	update_screen_position(current_object);
+	if (game->grey_screen_active)
 	{
-		current_object->sprite_palette = 0x83A0u;
+		current_object->sprite_palette = PALETTE_GREY_FLOOR;
 		crumbling_floor_draw();
 		return;
 	}
-	if (game->grey_screen_ended != 0u)
+	if (game->grey_screen_ended)
 		current_object->sprite_palette = current_object->group_member.normal_palette;
 	if ((current_object->flags & FLAG_ON_PLATFORM) != 0u && (object_or_first(current_object->platform)->flags & FLAG_DROPS_FLOORS) != 0u)
 		current_object->flags |= FLAG_DROPS_FLOORS;
@@ -1340,12 +1309,11 @@ static void crumbling_floor_stand(void)
 		return;
 	}
 	leader = current_object->parent;
-	reflection_owner = leader;
 	if (current_object->direction > HEADING_PLUS_Y_TOO)
 		return;
-	if (is_passed_by(leader, current_object->direction, 0))
+	if (is_passed_by(current_object, leader, current_object->direction, 0))
 		crumbling_floor_start_falling();
-	else if (is_passed_by(leader, current_object->direction, 96))
+	else if (is_passed_by(current_object, leader, current_object->direction, 96))
 		crumbling_floor_crack();
 	else
 		crumbling_floor_draw();
@@ -1355,21 +1323,21 @@ static void crumbling_floor_stand(void)
    its first steps. */
 static void crumbling_floor_fall(void)
 {
-	current_object->speed_z += 0x2000;
+	current_object->speed_z += FIXED(1) / 8;
 	current_object->z += current_object->speed_z;
-	project_object();
+	project_object(current_object);
 	if (current_object->animation_timer < 0)
-		apply_step_screen_offset();
-	else if (animate_with_screen_offset())
+		apply_step_screen_offset(current_object);
+	else if (animate_with_screen_offset(current_object))
 		current_object->animation_timer = -1;
 	if (current_object->screen_y > 448)
 	{
 		delete_current_object();
 		return;
 	}
-	if ((int8_t)current_object->animation_frame <= 2)
-		add_to_platform_list();
-	queue_sprite_at_depth((uint16_t)(((int32_t)((uint32_t)current_object->projected_y + current_object->floor_z) >> 16) - game->view_y + current_object->group_member.depth_offset));
+	if (current_object->animation_frame <= 2)
+		add_to_platform_list(current_object);
+	queue_sprite_at_depth(current_object, point_to_screen(current_object->floor_z, current_object->projected_y) + current_object->group_member.depth_offset);
 }
 
 /* A crumbling floor block of a group (stage 4 rock ledges, stage 9 ice blocks), a platform. */
@@ -1379,7 +1347,7 @@ void crumbling_floor_update(void)
 	{
 	case CRUMBLING_FLOOR_ARRIVING:
 	case CRUMBLING_FLOOR_ARRIVING_AGAIN:
-		project_object();
+		project_object(current_object);
 		current_object->member_state++;
 		/* fall through */
 	case CRUMBLING_FLOOR_STANDING:
@@ -1397,7 +1365,7 @@ void crumbling_floor_crack(void)
 {
 	if (current_object->animation_timer < 0)
 	{
-		apply_step_screen_offset();
+		apply_step_screen_offset(current_object);
 		crumbling_floor_draw();
 		return;
 	}
@@ -1408,8 +1376,8 @@ void crumbling_floor_crack(void)
    once on a floor that drops. */
 void crumbling_floor_play_crack_steps(void)
 {
-	animate_with_screen_offset();
-	if ((int8_t)current_object->animation_frame < 4)
+	animate_with_screen_offset(current_object);
+	if (current_object->animation_frame < 4)
 	{
 		crumbling_floor_draw();
 		return;
@@ -1430,7 +1398,7 @@ void crumbling_floor_start_falling(void)
 	current_object->member_state++;
 	current_object->speed_z = 0;
 	restart_animation(6, 4u);
-	if (current_object->group_member.silent_row == 0u)
+	if (!current_object->group_member.silent_row)
 	{
 		switch (current_object->direction)
 		{
@@ -1462,11 +1430,11 @@ void crumbling_floor_start_falling(void)
    standing on it read in draw_depth. */
 void crumbling_floor_draw(void)
 {
-	add_to_platform_list();
+	add_to_platform_list(current_object);
 	if (current_object->screen_x < -160 || current_object->screen_x > 480)
 		return;
 	current_object->draw_depth = current_object->screen_y + current_object->group_member.depth_offset - current_object->sprite_offset_y;
-	queue_sprite_at_depth(current_object->draw_depth);
+	queue_sprite_at_depth(current_object, current_object->draw_depth);
 }
 
 /* Spawns group leader n (the record's low two bits), kept in group_leaders[n], sprite_frame = n: its place,
@@ -1482,22 +1450,19 @@ struct object *spawn_group_leader(const struct leader_spawn *record)
 	number = record->leader & 3u;
 	leader->sprite_frame = number;
 	game->group_leaders[number] = leader;
-	leader->x_int = record->x;
-	leader->x_fraction = 0u;
-	leader->y_int = record->y;
-	leader->y_fraction = 0u;
-	leader->z_int = record->z;
-	leader->z_fraction = 0u;
+	leader->x = whole_pixels(record->x);
+	leader->y = whole_pixels(record->y);
+	leader->z = whole_pixels(record->z);
 	leader->floor_z = leader->z;
 	leader->direction = record->direction;
-	leader->group_leader_move.path = record->path;
+	leader->group_leader.path = record->path;
 	leader->handler = group_leader_move;
 	leader->flags = 0u;
 	leader->sprite_offset_x = 0;
 	leader->sprite_offset_y = 0;
-	leader->chaser.holding_back = 0u;
+	leader->chaser.holding_back = false;
 	leader->chaser.wait_timer = 1;
-	if (game->group_leaders_1_3_held != 0u || game->group_leader_0_held != 0u)
+	if (game->group_leaders_1_3_held || game->group_leader_0_held)
 		leader->handler = group_leader_wait;
 	return leader;
 }
@@ -1506,9 +1471,9 @@ struct object *spawn_group_leader(const struct leader_spawn *record)
    until group_leaders_1_3_held is; then handler group_leader_move. */
 void group_leader_wait(void)
 {
-	uint8_t held = current_object->sprite_frame == 0u ? game->group_leader_0_held : game->group_leaders_1_3_held;
+	const bool held = current_object->sprite_frame == 0u ? game->group_leader_0_held : game->group_leaders_1_3_held;
 
-	if (held == 0u)
+	if (!held)
 		current_object->handler = group_leader_move;
 }
 
@@ -1523,23 +1488,17 @@ void group_leader_move(void)
 		group_leader_read_script();
 		return;
 	}
-	if (current_object->chaser.holding_back != 0u)
+	if (current_object->chaser.holding_back)
 	{
 		group_leader_move_step();
 		return;
 	}
-	if ((game->stage != 8u || (game->current_game_mode != GAME_MODE_STAGE_CLEAR && game->current_game_mode != GAME_MODE_RESULTS)) && game->no_player_in_play == 0u && game->player_mishap == 0u && game->player_dropping_in == 0u)
+	if ((game->stage != STAGE_VOLCANIC_VAULT || (game->running_game_mode != GAME_MODE_STAGE_CLEAR && game->running_game_mode != GAME_MODE_RESULTS)) && !chase_held_back())
 	{
 		group_leader_read_script();
 		return;
 	}
-	current_object->chaser.holding_back = 0xFFu;
-	current_object->chaser.saved_base_speed = current_object->chaser.base_speed;
-	current_object->chaser.base_speed = 0;
-	current_object->chaser.hold_start_position = game->scroll_position;
-	current_object->chaser.hold_timer = 255u;
-	current_object->chaser.saved_threshold = current_object->chaser.screen_threshold;
-	current_object->chaser.screen_threshold = (current_object->direction_low & 1u) != 0u ? 432 : -112;
+	chaser_hold_back(current_object, (current_object->direction & 1u) != 0u ? 432 : -112);
 	group_leader_move_step();
 }
 
@@ -1556,7 +1515,7 @@ void group_leader_read_script(void)
 		return;
 	}
 	current_object->chaser.wait_timer = 0;
-	step = current_object->group_leader_move.path;
+	step = current_object->group_leader.path;
 	if (game->scroll_position < step->position)
 	{
 		group_leader_move_step();
@@ -1567,32 +1526,9 @@ void group_leader_read_script(void)
 		delete_current_object();
 		return;
 	}
-	current_object->chaser.screen_threshold = step->screen_threshold;
-	current_object->chaser.catch_up_factor = step->catch_up_factor;
-	current_object->chaser.base_speed = step->base_speed;
-	current_object->chaser.wait_timer = step->wait;
-	current_object->group_leader_move.path = step + 1;
+	load_chaser_step(current_object, step->screen_threshold, step->catch_up_factor, step->base_speed, step->wait);
+	current_object->group_leader.path = step + 1;
 	group_leader_move_step();
-}
-
-/* The camera's ground speed by catch_up_factor, at least base_speed. */
-static uint16_t group_leader_catch_up_speed(void)
-{
-	uint16_t speed = 0;
-
-	compute_camera_ground_speed();
-	speed = (uint16_t)((uint32_t)game->camera_ground_speed_int * current_object->chaser.catch_up_factor) >> 8;
-	if (speed <= current_object->chaser.base_speed)
-		speed = current_object->chaser.base_speed;
-	return speed;
-}
-
-/* Ends a hold-back: the threshold and speed the leader had. */
-static void group_leader_end_hold(void)
-{
-	current_object->chaser.holding_back = 0u;
-	current_object->chaser.screen_threshold = current_object->chaser.saved_threshold;
-	current_object->chaser.base_speed = current_object->chaser.saved_base_speed;
 }
 
 /* The speed by the side of screen_threshold the leader is on: base_speed, or past it the catch-up, which
@@ -1615,10 +1551,8 @@ static uint16_t group_leader_speed_by_screen(void)
 	default:
 		return 0u;
 	}
-	current_object->chaser.wait_timer = 0;
-	if (current_object->chaser.holding_back != 0u)
-		group_leader_end_hold();
-	return group_leader_catch_up_speed();
+	chaser_stop_waiting(current_object);
+	return chaser_catch_up_speed(current_object);
 }
 
 /* Sets chaser_speed: base_speed while the leader is past screen_threshold on the screen, else the camera's
@@ -1629,43 +1563,28 @@ void group_leader_move_step(void)
 {
 	uint16_t speed = 0;
 
-	project_object();
-	if (current_object->chaser.holding_back == 0u)
-		speed = group_leader_speed_by_screen();
-	else if ((int16_t)(game->scroll_position - current_object->chaser.hold_start_position) >= 768)
-	{
-		group_leader_end_hold();
-		speed = group_leader_catch_up_speed();
-	}
+	project_object(current_object);
+	if (chaser_hold_ends(current_object, game->no_player_in_play))
+		speed = chaser_catch_up_speed(current_object);
 	else
-	{
-		if (game->no_player_in_play != 0u)
-			current_object->chaser.hold_timer = 255u;
-		if (current_object->chaser.hold_timer-- == 0u)
-		{
-			group_leader_end_hold();
-			speed = group_leader_catch_up_speed();
-		}
-		else
-			speed = group_leader_speed_by_screen();
-	}
+		speed = group_leader_speed_by_screen();
 	game->chaser_speed = speed;
-	if (current_object->chaser.wait_timer > 0 || game->grey_screen_active != 0u)
+	if (current_object->chaser.wait_timer > 0 || game->grey_screen_active)
 		return;
 	switch (current_object->direction)
 	{
 	case HEADING_PLUS_Y:
 	case HEADING_PLUS_Y_TOO:
-		current_object->y += (uint32_t)game->chaser_speed << 12;
+		current_object->y += chaser_step();
 		break;
 	case HEADING_MINUS_Y:
-		current_object->y -= (uint32_t)game->chaser_speed << 12;
+		current_object->y -= chaser_step();
 		break;
 	case HEADING_PLUS_X:
-		current_object->x += (uint32_t)game->chaser_speed << 12;
+		current_object->x += chaser_step();
 		break;
 	case HEADING_MINUS_X:
-		current_object->x -= (uint32_t)game->chaser_speed << 12;
+		current_object->x -= chaser_step();
 		break;
 	}
 }
@@ -1682,9 +1601,6 @@ void spawn_bridge_groups(void)
 	game->stage_init_flags = init_flags | INIT_BRIDGE_GROUPS;
 	if ((init_flags & INIT_BRIDGE_GROUPS) == 0u)
 	{
-		game->unused_group_spawn_word_2 = 0u;
-		game->unused_group_spawn_word = 0u;
-		game->unused_group_spawn_word_3 = 1u;
 		game->bridge_spawn_cursor = bridge_spawns[game->stage];
 		game->bridge_0_plank_count = 0u;
 		game->bridge_1_plank_count = 0u;
@@ -1749,11 +1665,9 @@ static void init_bridge_plank(struct object *plank)
 	const struct floor_block *block = NULL;
 	const struct floor_block_type *block_type = NULL;
 
-	plank->x_int = game->group_member_x;
-	plank->x_fraction = 0u;
+	plank->x = whole_pixels(game->group_member_x);
 	game->group_member_x += game->group_step_x;
-	plank->y_int = game->group_member_y;
-	plank->y_fraction = 0u;
+	plank->y = whole_pixels(game->group_member_y);
 	game->group_member_y += game->group_step_y;
 	plank->kind = game->bridge_plank_record;
 	set_sprite_of_record(plank, &plank_record->sprite);
@@ -1776,8 +1690,7 @@ static void init_bridge_plank(struct object *plank)
 	plank->group_member.previous_member = game->group_previous_member;
 	game->group_previous_member = plank;
 	block = floor_block_numbered(plank->floor_block);
-	plank->z_int = block->height;
-	plank->z_fraction = 0u;
+	plank->z = whole_pixels(block->height);
 	plank->floor_z = plank->z;
 	plank->bridge_plank_height = plank->z;
 	plank->floor_slope = block->slope;
@@ -1785,7 +1698,6 @@ static void init_bridge_plank(struct object *plank)
 	plank->floor_type = block_type->floor_type;
 	plank->floor_attribute = block_type->floor_attribute;
 	plank->flags = 0u;
-	plank->group_member.last_mark = 0u;
 	plank->group_member.group_slot = game->group_slot_index;
 	plank->group_member.takes_slot = game->group_takes_slot;
 }
@@ -1802,7 +1714,7 @@ void build_bridge(const struct group_spawn_record *record, uint16_t *plank_count
 
 	if (game->free_object_count == 0)
 		return;
-	if ((uint16_t)(game->scroll_position - record->position) < 256u)
+	if (game->scroll_position - record->position < 256)
 	{
 		game->group_leader = game->group_leaders[row->leader];
 		game->group_takes_slot = row->takes_slot;
@@ -1819,7 +1731,7 @@ void build_bridge(const struct group_spawn_record *record, uint16_t *plank_count
 		if (game->group_takes_slot != 0u)
 		{
 			/* the first free bridge slot, or the last one */
-			for (slot = 0u; slot < 63u && game->bridge_slots[slot] != 0u; slot++)
+			for (slot = 0u; slot < LAST_SLOT && game->bridge_slots[slot] != 0u; slot++)
 				;
 			game->bridge_slots[slot] = 1u;
 			game->group_slot_index = slot;
@@ -1829,7 +1741,6 @@ void build_bridge(const struct group_spawn_record *record, uint16_t *plank_count
 			plank = object_or_held(allocate_object_outside_loop(), plank);
 			init_bridge_plank(plank);
 		} while (game->group_member_count-- > 1);
-		plank->group_member.last_mark = 0xFFu;
 		if (game->group_bridge_number != 0u)
 			game->bridge_1_last_plank = plank;
 		else
@@ -1846,22 +1757,26 @@ void reset_objects(void)
 	run_objects();
 }
 
-/* Runs every object once, from the one after last_object round to last_object: object_cursor and
-   current_object are each in turn and its handler is called; a handler that deletes its object moves
-   object_cursor back. */
+/* where run_objects goes on from: the object it is running, or the one before when that one was deleted */
+static struct object *run_position;
+
+/* Runs every object once, from the one after last_object round to last_object: current_object is each in
+   turn and its handler is called. A handler never points current_object at another object: what acts on
+   another takes it as a parameter. */
 void run_objects(void)
 {
 	if (game->object_count == 0u)
 		return;
 	first_object = game->first_object;
 	last_object = game->last_object;
-	object_cursor = last_object;
+	run_position = last_object;
 	do
 	{
-		object_cursor = object_cursor->next;
-		current_object = object_cursor;
+		run_position = run_position->next;
+		current_object = run_position;
 		current_object->handler();
-	} while (object_cursor != last_object);
+	} while (run_position != last_object);
+	current_object = last_object;
 	game->first_object = first_object;
 	game->last_object = last_object;
 }
@@ -1879,11 +1794,10 @@ void reset_object_list(void)
 	game->object_count = 0u;
 }
 
-/* What each kind of object has of its own starts at 0 in an object or a piece just taken. The members all of them have
-   stay as the last one there left them. */
-static void clear_kind_members(struct object *object)
+/* An object or a piece just taken starts with everything at 0. */
+static void clear_taken_object(struct object *object)
 {
-	memset(&object->move_object_projected, 0, sizeof *object - offsetof(struct object, move_object_projected));
+	*object = (struct object){0};
 }
 
 /* Takes an object off the free list without linking it into the object list; NULL when none is free. */
@@ -1895,7 +1809,7 @@ struct object *take_free_object(void)
 		return NULL;
 	object = game->free_objects[game->free_object_count - 1];
 	game->free_object_count--;
-	clear_kind_members(object);
+	clear_taken_object(object);
 	return object;
 }
 
@@ -1908,7 +1822,7 @@ struct object *allocate_object_or_start_list(void)
 		return allocate_object();
 	object = game->free_objects[game->free_object_count - 1];
 	game->free_object_count--;
-	clear_kind_members(object);
+	clear_taken_object(object);
 	game->first_object = object;
 	first_object = object;
 	last_object = object;
@@ -1955,31 +1869,30 @@ void allocate_object_after_current(void)
 		last_object = new_object;
 }
 
-/* Deletes the object at object_cursor: unlinks and frees it, and moves object_cursor back to the one before,
-   so run_objects goes on with the right next one. */
+/* Deletes the current object: unlinks and frees it, and run_objects goes on from the one before, so that the
+   next one is the right one. */
 void delete_current_object(void)
 {
 	struct object *previous_object = NULL, *next_object = NULL;
 
 	game->object_count--;
-	previous_object = object_cursor->previous;
-	next_object = object_cursor->next;
+	previous_object = current_object->previous;
+	next_object = current_object->next;
 	previous_object->next = next_object;
 	next_object->previous = previous_object;
-	if (object_cursor == first_object)
+	if (current_object == first_object)
 		first_object = next_object;
-	if (object_cursor == last_object)
+	if (current_object == last_object)
 		last_object = previous_object;
-	current_object = object_cursor;
-	object_cursor = previous_object;
-	push_free_object();
+	run_position = previous_object;
+	push_free_object(current_object);
 }
 
-/* Puts current_object back on the free list. */
-void push_free_object(void)
+/* Puts object back on the free list. */
+void push_free_object(struct object *object)
 {
 	game->free_object_count++;
-	game->free_objects[game->free_object_count - 1] = object_or_first(current_object);
+	game->free_objects[game->free_object_count - 1] = object_or_first(object);
 }
 
 /* Unused: delete_object of the object after the current one (its next). */
@@ -1988,8 +1901,8 @@ void delete_next_object(void)
 	delete_object(current_object->next);
 }
 
-/* Unlinks object from the object list and puts it on the free list. Returns the one before it; object_cursor
-   is left alone. */
+/* Unlinks object from the object list and puts it on the free list. run_objects' place in the list is not
+   moved: for an object other than the one running. */
 void unlink_and_free_object(struct object *object)
 {
 	struct object *previous_object = object->previous;
@@ -2007,7 +1920,7 @@ void unlink_and_free_object(struct object *object)
 	game->free_objects[game->free_object_count - 1] = object_or_first(object);
 }
 
-/* unlink_and_free_object, for the calls that do not want the object before it. */
+/* unlink_and_free_object, by the name the rest of the game calls. */
 void delete_object(struct object *object)
 {
 	unlink_and_free_object(object);
@@ -2018,8 +1931,8 @@ void reset_piece_list(void)
 {
 	int i = 0;
 
-	game->free_piece_count = 255;
-	for (i = 0; i < 255; i++)
+	game->free_piece_count = PIECE_COUNT;
+	for (i = 0; i < PIECE_COUNT; i++)
 		game->free_pieces[i] = &game->object_pieces[i];
 }
 
@@ -2032,7 +1945,7 @@ struct object *allocate_piece(void)
 		return NULL;
 	object = game->free_pieces[game->free_piece_count - 1];
 	game->free_piece_count--;
-	clear_kind_members(object);
+	clear_taken_object(object);
 	return object;
 }
 

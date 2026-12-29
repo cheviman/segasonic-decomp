@@ -55,10 +55,10 @@
 5900  set objects[119].fireball_lane_timer_0 = 0x3A
 +0    set objects[119].platform_list_next = &objects[0].speed_y+2
 +0    set objects[119].spiked_roller.event_number = 1
-+0    set objects[119].spiked_roller.state_word = 4
++0    set objects[119].spiked_roller.state = 4
 +0    set roller_ram_count = 0x3
 5930  set objects[119].spiked_roller.event_number = 1
-+0    set objects[119].spiked_roller.state_word = 4
++0    set objects[119].spiked_roller.state = 4
 6020  set objects[127].health = 0x18
 6380  set objects[127].health = 0x18
 6740  set objects[127].health = 0x18

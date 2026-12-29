@@ -15,22 +15,13 @@
 #include "game/support.h"
 #include "ram.h"
 #include "names.h"
-
-/* The depth stage 10's mines draw their bubbles and their splash at when nothing sets one: what the last
-   object of the frame that left one had (kept bug). DEPTH_IN_FRONT and over is drawn over everything, DEPTH_BEHIND and less under it */
-#define DEPTH_IN_FRONT 0x2000
-#define DEPTH_BEHIND (-0x2000)
-extern int16_t stale_depth;
+#include "pictures.h"
 
 /* What the whole program shares. */
 extern struct player *current_player;
-extern const struct object *reflection_owner;    /* the object the rings' reflections blink with, NULL: the current player */
 extern struct object *current_object;
 extern struct object *first_object;
-extern struct object *object_cursor;
 extern struct object *last_object;
-
-/* What a frame hands to the game modes and a mode to the one it runs next (stage/game_modes.c). */
 
 extern const handler_function timed_spawns_handlers[6];
 extern const handler_function timed_spawns_2_handlers[22];
@@ -38,23 +29,32 @@ extern const handler_function timed_spawns_3_handlers[9];
 void call_spawn_objects_by_handler(void);
 void call_delete_object_and_children(void);
 
-/* arcade/board_memory_tests.c: the test mode's memory tests (work, video, sprite, palette and sound memory) */
-void test_work_ram(void);
-void test_video_ram(void);
-void test_sprite_ram(void);
-void test_palette_ram(void);
-void test_sound_ram(void);
+/* engine/chasers.c: what every hazard that chases the players does: steps of its path, its speed behind the camera, and the hold while a player is in trouble */
+bool chase_held_back(void);
+int16_t scrolled_since(uint16_t start);
+void chaser_hold_back(struct object *chaser, int16_t hold_threshold);
+bool chaser_hold_over(struct object *chaser, bool waiting);
+bool chaser_reads_path(uint32_t started_flag, int16_t hold_threshold);
+void release_chaser(struct object *chaser);
+bool chaser_hold_ends(struct object *chaser, bool waiting);
+void chaser_stop_waiting(struct object *chaser);
+int32_t chaser_step(void);
+void move_chaser_ahead(void);
+int16_t chaser_speed_behind(struct object *chaser, uint32_t camera_speed);
+int16_t chaser_catch_up_speed(struct object *chaser);
+int16_t chaser_slope_catch_up_speed(struct object *chaser);
+void load_chaser_step(struct object *chaser, int16_t screen_threshold, int16_t catch_up_factor, int16_t base_speed, uint16_t wait);
 
 /* engine/contacts.c: contacts between objects and players: the zones, the hitter, touchable, rider, platform and wall lists, and the checks that pair them */
 void check_zones(void);
-void add_to_zone_list(void);
+void add_to_zone_list(struct object *object);
 void check_hits(void);
-void add_to_hitter_list(void);
-void add_to_touchable_list(void);
-void add_to_rider_list(void);
-void add_to_platform_list(void);
+void add_to_hitter_list(struct object *object);
+void add_to_touchable_list(struct object *object);
+void add_to_rider_list(struct object *object);
+void add_to_platform_list(struct object *object);
 void check_platforms(void);
-void add_to_wall_list(void);
+void add_to_wall_list(struct object *object);
 void check_walls(void);
 
 /* engine/geometry.c: between the map and the screen: projecting objects, the floor under a point, unprojecting a screen point; square roots, angles and BCD */
@@ -63,20 +63,19 @@ void check_walls(void);
 /* cos 45 degrees, 0x100 being 1: the isometric projection's */
 #define COS_45 0xB5u
 
-uint16_t side_of_box(const struct object *other);
-int32_t set_speed_from_direction(void);
+uint16_t side_of_box(struct object *object, const struct object *other);
+void set_speed_from_direction(struct object *object);
 void polar_to_xy(int16_t angle, uint16_t length, int32_t *dx, int32_t *dy);
-uint16_t set_speed_from_player_speed(void);
-void project_object(void);
-void update_screen_position(void);
+void set_speed_from_player_speed(struct object *object);
+int32_t map_row_of(int32_t projected_y, int32_t z);
+int32_t screen_row_of(int32_t projected_y, int32_t z);
+void project_object(struct object *object);
+void update_screen_position(struct object *object);
 void project_point(uint32_t z, uint32_t *x, uint32_t *y);
 uint16_t point_to_screen(uint32_t z, uint32_t projected_y);
-void project_object_in_own_view(void);
+void project_object_in_own_view(struct object *object);
 void find_nearby_floor_blocks(void);
-const struct sprite_frame_record *sprite_frame_record_across(uint16_t tile);
-const struct floor_block *floor_block_before_first(const struct floor_block_list *list);
-void find_floor_handing_back(uint32_t *x, uint32_t *depth);
-void find_floor(void);
+void find_floor(struct object *object);
 const struct floor_block *get_floor_z_at_point(uint32_t x, uint32_t y, uint32_t *floor_z);
 const struct floor_block *find_floor_block_at_point(uint32_t x, uint32_t y);
 void screen_point_to_ground(uint32_t z, uint32_t *x, uint32_t *y);
@@ -90,16 +89,16 @@ void convert_64_to_bcd(uint64_t number, uint32_t bcd[3]);
 /* engine/objects.c: the object system: the object list and its two pools, allocating, linking and deleting objects, spawning them from the stage lists (by type, by handler, in groups led by a leader), and what the stage objects share */
 void move_object_to_next_stage_slot(void);
 uint32_t next_random(void);
-void create_child_shadow_full_size(void);
-void create_child_shadow_floor_palette(uint16_t scale);
-void create_child_shadow(uint16_t scale);
+void create_child_shadow_full_size(struct object *object);
+void create_child_shadow_floor_palette(struct object *object, uint16_t scale);
+void create_child_shadow(struct object *object, uint16_t scale);
 void draw_child_shadow(void);
-uint32_t is_floor_block_off_screen(void);
-bool is_off_screen(void);
-bool is_off_screen_margin(uint16_t margin_x, uint16_t margin_y);
-bool check_left_screen(void);
-bool check_left_screen_margin(uint16_t margin);
-bool check_left_screen_margins(uint16_t margin, uint16_t unseen_margin);
+uint32_t is_floor_block_off_screen(struct object *object);
+bool is_off_screen(struct object *object);
+bool is_off_screen_margin(struct object *object, uint16_t margin_x, uint16_t margin_y);
+bool check_left_screen(struct object *object);
+bool check_left_screen_margin(struct object *object, uint16_t margin);
+bool check_left_screen_margins(struct object *object, uint16_t margin, uint16_t unseen_margin);
 struct object *allocate_object_outside_loop(void);
 void delete_object_outside_loop(struct object *object);
 void spawn_objects_by_handler(void);
@@ -115,38 +114,37 @@ void unlink_child_chain(struct object *object);
 void init_object(struct object *object);
 void init_piece(struct object *object);
 void init_object_fields(struct object *object, uint8_t mode);
-void clear_object_speeds(void);
+void clear_object_speeds(struct object *object);
 void clear_object_fields(struct object *object, uint8_t mode);
-void move_object_projected(void);
-void unproject_object(void);
-void update_screen_position_no_offset(void);
-void move_object_projected_no_floor(void);
-uint8_t is_on_screen(void);
+void move_object_projected(struct object *object);
+void unproject_object(struct object *object);
+void update_screen_position_no_offset(struct object *object);
+void move_object_projected_no_floor(struct object *object);
+uint8_t is_on_screen(struct object *object);
 bool delete_if_off_screen(void);
 bool delete_object_and_children(void);
 void copy_position_to(struct object *object);
-void place_sprite_near_cursor(uint16_t offset_x, uint16_t offset_y);
-void copy_position_to_cursor(void);
-void copy_position_from_cursor(void);
-void copy_screen_position_from_cursor(void);
-void face_nearest_player(uint16_t direction_if_nobody);
-void find_nearest_player_x(void);
-void face_object(struct object *target);
-void distance_to_object(struct object *target);
-void direction_to_object(struct object *target);
+void place_sprite_near_current(struct object *object, uint16_t offset_x, uint16_t offset_y);
+void take_projected_position_of(const struct object *other);
+void copy_screen_position_to(struct object *object);
+void face_nearest_player(struct object *object);
+void find_nearest_player_x(struct object *object);
+void face_object(struct object *object, struct object *target);
+void distance_to_object(struct object *object, struct object *target);
+void direction_to_object(struct object *object, struct object *target);
 /* |dx| and |dy| between two objects, whole x and y */
 struct xy_distance
 {
 	uint16_t x;
 	uint16_t y;
 };
-struct xy_distance distance_xy_to_object(struct object *target);
-int32_t fall_to_floor(void);
-uint8_t place_sprite_at_cursor_floor(void);
+struct xy_distance distance_xy_to_object(struct object *object, struct object *target);
+int32_t fall_to_floor(struct object *object);
+uint8_t place_sprite_at_current_floor(struct object *object);
 void direction_to_speed(uint32_t speed, uint16_t direction, int32_t *speed_x, int32_t *speed_y);
-uint16_t cursor_floor_screen_y(void);
-void explode_object_medium(void);
-void explode_object(void);
+uint16_t current_floor_screen_y(struct object *object);
+void explode_object_medium(struct object *object);
+void explode_object(struct object *object);
 void explosion_animate(void);
 void drop_rings(void);
 void released_ring_wait(void);
@@ -185,7 +183,7 @@ struct object *allocate_object(void);
 void link_object(struct object *object);
 void allocate_object_after_current(void);
 void delete_current_object(void);
-void push_free_object(void);
+void push_free_object(struct object *object);
 void delete_next_object(void);
 void unlink_and_free_object(struct object *object);
 void delete_object(struct object *object);
@@ -194,7 +192,7 @@ struct object *allocate_piece(void);
 void free_piece(struct object *piece);
 
 /* engine/sprites.c: animation and the sprite list: animation steps (frames, flips, moves, offsets, multi-part sprites), part palette cycles, the depth buckets, build_sprite_list and the buffer swap at VBLANK */
-void cycle_part_palettes(void);
+void cycle_part_palettes(struct object *object);
 /* what a call of the animate functions did; all false while the animation timer is still counting */
 struct animation_progress
 {
@@ -202,7 +200,7 @@ struct animation_progress
 	bool wrapped;      /* the steps went round */
 	bool at_last_step; /* the new step is the last (0 going back) */
 };
-struct animation_progress animate_flagged_steps(void);
+struct animation_progress animate_flagged_steps(struct object *object);
 /* the steps of an animation whose steps are flips and a frame */
 static inline const struct flagged_step *flagged_steps(const struct frame_animation *animation)
 {
@@ -213,41 +211,43 @@ static inline const struct animation_step *moving_steps(const struct frame_anima
 {
 	return (const struct animation_step *)animation->frames;
 }
-struct animation_progress animate_flagged_step(void);
+struct animation_progress animate_flagged_step(struct object *object);
 const struct edge_hang_animations *edge_hang_record(void);
-struct animation_progress animate(void);
-struct animation_progress animate_step(void);
-bool animate_and_move(void);
-bool animate_around_anchor(void);
-void set_step_around_anchor(uint32_t frame, const struct animation_step *steps);
-bool animate_with_screen_offset(void);
-void apply_step_screen_offset(void);
-void animate_part_list(void);
-void animate_part_list_step(void);
-bool animate_all_parts(void);
+struct animation_progress animate(struct object *object);
+void set_clip_entry(struct object *clip);
+struct object *add_clip_entry(struct object *above);
+struct animation_progress animate_step(struct object *object);
+bool animate_and_move(struct object *object);
+bool animate_around_anchor(struct object *object);
+void set_step_around_anchor(struct object *object, uint32_t frame, const struct animation_step *steps);
+bool animate_with_screen_offset(struct object *object);
+void apply_step_screen_offset(struct object *object);
+void animate_part_list(struct object *object);
+void animate_part_list_step(struct object *object);
+bool animate_all_parts(struct object *object);
 void init_sprites_without_swaps(void);
 void init_sprites_swapping_every_frame(void);
 void init_sprites(void);
 void init_sprite_hardware(void);
 void clear_sprite_buckets(void);
 void set_sprite_of_record(struct object *object, const struct record_sprite *sprite);
-void queue_sprite(void);
-uint16_t queue_sprite_at_depth(uint32_t depth);
-void queue_sprite_in_layer(void);
-void queue_sprite_on_top(void);
-void queue_sprite_in_bucket(uint32_t bucket);
-uint16_t queue_sprite_at_floor(void);
-uint16_t queue_sprite_at_previous_floor(void);
-uint16_t queue_sprite_at_base(void);
+void queue_sprite(struct object *object);
+uint16_t queue_sprite_at_depth(struct object *object, uint32_t depth);
+void queue_sprite_in_layer(struct object *object);
+void queue_sprite_on_top(struct object *object);
+void queue_sprite_in_bucket(struct object *object, uint32_t bucket);
+uint16_t queue_sprite_at_floor(struct object *object);
+uint16_t queue_sprite_at_previous_floor(struct object *object);
+uint16_t queue_sprite_at_base(struct object *object);
 uint16_t depth_to_bucket(int16_t depth);
-void queue_sprite_at_depth_offset(int16_t depth, uint8_t bucket_offset);
-void get_previous_floor_bucket(uint32_t *floor_depth, uint32_t *bucket);
+void queue_sprite_at_depth_offset(struct object *object, int16_t depth, uint8_t bucket_offset);
+void get_previous_floor_bucket(struct object *object, uint32_t *floor_depth, uint32_t *bucket);
 void swap_sprite_buffers(void);
 void swap_sprite_buffers_now(void);
 void cancel_sprite_buffer_swap(void);
-void load_sized_frame_address_at_row(uint16_t row);
-void load_sized_frame_address(void);
-void load_frame_size(void);
+void load_sized_frame_address_at_row(struct object *object, uint16_t row);
+void load_sized_frame_address(struct object *object);
+void load_frame_size(struct object *object);
 video_sprite_place build_sprite_list(void);
 
 /* objects/eggman.c: Eggman: his booth that slides in during his speeches, the speech scripts (stages 3, 8, A), his scene with the button box in stage B and the sliding door, his teleport (never spawned) */
@@ -299,7 +299,6 @@ void opening_machine_approach(void);
 void opening_machine_lunge(void);
 void opening_machine_show_mouth(void);
 void opening_machine_engulf(void);
-void opening_machine_hold(void);
 void draw_opening_machine_shadow(void);
 
 /* objects/rings.c: rings: the stage rows, spinning, carried and scattered rings, sparkles; the unused gauge ring and template spawner */
@@ -349,9 +348,9 @@ void roller_back_zone_update(void);
 void player_pacer_start(void);
 void player_pacer_update(void);
 uint32_t pacing_quarter(const struct player *player);
-bool is_passed_by(const struct object *leader, uint32_t heading, int16_t margin);
+bool is_passed_by(struct object *object, const struct object *leader, uint32_t heading, int16_t margin);
 bool has_reached(const struct object *object, uint32_t quarter, int16_t coordinate);
-bool chaser_past_threshold(void);
+bool chaser_past_threshold(struct object *object);
 void sign_start(void);
 void spawn_sign(uint16_t x, uint16_t y, uint16_t kind, uint16_t z);
 void spawn_listed_sign(uint16_t x, uint16_t y, uint16_t kind, uint16_t z);
@@ -392,7 +391,7 @@ void wall_editor_draw_arrow(uint32_t marker_x, uint32_t marker_y);
 void wall_editor_draw_arrow_at_z(uint32_t marker_x, uint32_t marker_y, uint32_t marker_z);
 void wall_editor_draw_pattern_number(void);
 void wall_editor_rebuild_parts(void);
-void build_wall_parts(void);
+void build_wall_parts(struct object *wall);
 
 /* objects/stage_03.c: stage 3's objects: the spiked panels and the electric poles, the crate pushed to a post, the breakable panel, the spiked roller that chases the players (also in stage E) and the floor that crumbles at the finale, the machine at 8300 with its fire and fireballs, the fire vents, the end pillar */
 void spike_panel_init(void);
@@ -450,9 +449,9 @@ void machine_run(void);
 void machine_fire_update(void);
 void machine_fire_read_script(void);
 void machine_fire_climb_step(void);
-void start_fireball_flipped(void);
+void start_fireball_flipped(struct object *fireball);
 void fireball_start(void);
-void init_fireball_flight(void);
+void init_fireball_flight(struct object *fireball);
 void fireball_fly(void);
 void flame_start(void);
 void flame_burn(void);
@@ -507,7 +506,7 @@ void spiked_disc_drop(void);
 void spiked_disc_draw_held(void);
 void spiked_disc_roll(void);
 void spiked_disc_draw_shadow(void);
-void spiked_disc_spin(void);
+void spiked_disc_spin(struct object *object);
 void flame_machine_scroll_stop_wait(void);
 void flame_machine_scroll_stop_hold(void);
 void unused_object_idle(void);
@@ -783,7 +782,7 @@ void mine_sink(void);
 void mine_explode(void);
 void animate_sinking_mine(void);
 void draw_mine_with_bubbles(void);
-void flash_mine_palette(bool sinking);
+void flash_mine_palette(struct object *object, bool sinking);
 void spawn_mine_splash(void);
 void mine_splash_animate(void);
 void lid_trap_init(void);
@@ -824,10 +823,10 @@ void geyser_front_wait(void);
 void geyser_front_rise(void);
 void geyser_front_read_script(void);
 void geyser_front_rise_step(void);
-void geyser_front_spawn_geyser_row(void);
-void geyser_front_rise_sound(void);
-void spawn_listed_geyser(void);
-struct object *spawn_geyser(uint32_t x, uint32_t y, uint32_t z, uint16_t wait);
+void geyser_front_spawn_geyser_row(struct object *front);
+void geyser_front_rise_sound(struct object *front);
+void spawn_listed_geyser(struct object *front);
+struct object *spawn_geyser(struct object *front, uint32_t x, uint32_t y, uint32_t z, uint16_t wait);
 void geyser_wait(void);
 void geyser_erupt(void);
 bool spawn_waterfall(const struct leader_spawn *record);
@@ -837,7 +836,7 @@ void waterfall_move_step(void);
 void river_water_update(void);
 void stone_block_init(void);
 void stone_block_draw(void);
-void spawn_geyser_line(void);
+void spawn_geyser_line(struct object *front);
 void geyser_line_move(void);
 void spawn_geyser_burst(void);
 void geyser_burst_start(void);
@@ -845,7 +844,7 @@ void geyser_burst_erupt(void);
 void propeller_machine_init(void);
 void propeller_machine_chase(void);
 void propeller_machine_read_script(void);
-void propeller_machine_chase_step(void);
+void propeller_machine_chase_step(struct object *object);
 void barred_gate_init(void);
 void barred_gate_update(void);
 void scene_anchor_init(void);
@@ -862,8 +861,6 @@ void rope_bridge_frame(uint32_t speed);
 void stage_09_drift_frame(void);
 
 /* objects/stages_0b_0f.c: the objects of stages B to F: the chasers (the brick wall that bursts, the biting head, the fire front) and the flames that spread ahead of it, the spike gate, the falling grates, the rising saws and the steps they cut, the puffs, the checkered pad, the static triangle, the railing */
-void set_clip_entry(struct object *clip);
-struct object *add_clip_entry(struct object *above);
 void white_puff_init(void);
 void white_puff_animate(void);
 void checker_pad_init(void);
@@ -893,7 +890,7 @@ void biting_head_load_record(const struct biting_head_path_entry *entry);
 void biting_head_chase_step(void);
 void biting_head_choose_speed(void);
 void biting_head_catch_up_speed(void);
-void biting_head_move_at_speed(uint16_t move_speed);
+void biting_head_move_at_speed(int16_t move_speed);
 void fire_front_init(void);
 void fire_front_chase(void);
 void fire_front_read_script(void);
@@ -914,9 +911,9 @@ void build_saw_shaft_base(void);
 void saw_shaft_base_draw(void);
 
 /* player/carried_states.c: the player's states while the stage carries or holds them: thrown, carried off, trapped, riding, the final stage, tripped, swept away, climbing an object, pulled, held still, stuck on an object, caught, sinking, knocked off */
-void player_state_scene_thrown(uint32_t health_limit);
-void player_state_carried_off(uint32_t health_limit);
-void player_state_trapped(uint32_t health_limit);
+void player_state_scene_thrown(void);
+void player_state_carried_off(void);
+void player_state_trapped(void);
 void trap_flash_start(void);
 void trap_flash_update(void);
 void trap_start(void);
@@ -943,7 +940,7 @@ void struggle_marker_update(void);
 void scene_object_start(void);
 void scene_object_update(void);
 void player_state_held_still(void);
-void player_state_stuck_on_object(uint32_t health_limit);
+void player_state_stuck_on_object(void);
 void player_stuck_on_object_begin(void);
 void player_stuck_on_object_wait(void);
 void player_stuck_on_object_shake(void);
@@ -956,13 +953,14 @@ void player_knocked_off_start(void);
 void player_knocked_off_fly(void);
 
 /* player/effects.c: around the players: the skid dust, the HUD (gauge, portrait, ring count, start prompt, messages), the ride of game mode 0x1C, joining with a character select, the result bonus, the climb zone splash, the intro marker */
+video_text_place player_text_place(const uint16_t *positions_2p, const uint16_t *positions_3p, uint32_t player);
 void spawn_skid_dust(void);
 void skid_dust_update(void);
 void player_hud_init(void);
 void player_hud_start(void);
-uint16_t player_hud_update(void);
-bool animate_hud_palette(uint16_t *shown_index);
-bool animate_hud_tiles(uint16_t *shown_index);
+void player_hud_update(void);
+bool animate_hud_palette(struct object *record);
+bool animate_hud_tiles(struct object *record);
 void blink_player_hud_message(void);
 void draw_player_stage_rings(void);
 void spawn_player_ride(void);
@@ -990,15 +988,15 @@ void player_reset_joined(void);
 void player_reset(void);
 void player_place(void);
 void player_update(void);
-void player_dispatch_state(uint16_t health_limit);
-void player_dispatch_state_again(uint16_t health_limit);
-uint16_t keep_player_on_screen(uint16_t health_limit);
-uint16_t push_player_from_screen_edge(void);
+void player_dispatch_state(void);
+void player_dispatch_state_again(void);
+void keep_player_on_screen(void);
+void push_player_from_screen_edge(void);
 void compute_scroll_drift(const struct floor_block *block);
 void slip_effect_update(void);
-uint16_t set_speed_from_trackball(void);
-uint32_t set_climb_speed_from_trackball(void);
-uint16_t update_ledge_pullback(void);
+void set_speed_from_trackball(void);
+void set_climb_speed_from_trackball(void);
+void update_ledge_pullback(void);
 int16_t get_ledge_side(void);
 void check_player_floor_edge(void);
 void check_fall_into_pit(void);
@@ -1013,7 +1011,7 @@ void push_player_out_of_wall_deflect(void);
 void player_steer_in_air(void);
 void player_steer(void);
 void player_steer_speed_from_trackball(void);
-void player_steer_approach_speed(uint32_t wanted_speed);
+void player_steer_approach_speed(int32_t wanted_speed);
 void player_steer_turn_and_ground_speed(void);
 void set_target_heading_from_trackball(void);
 void turn_player(void);
@@ -1033,12 +1031,12 @@ void check_player_step_against_floor(void);
 void bounce_off_wall_in_air(void);
 uint16_t get_floor_block_side(const struct floor_block *block, int32_t x, int32_t y);
 void get_floor_block_side_or_corner(const struct floor_block *block, int32_t x, int32_t y, uint32_t *outcode, uint32_t *side_code);
-uint32_t place_player_at_restart_point(void);
-uint16_t aim_at_screen_centre(int32_t *step_x, int32_t *step_y);
+void place_player_at_restart_point(void);
+void aim_at_screen_centre(int32_t *step_x, int32_t *step_y);
 void flash_hurt_palette(void);
 void set_floor_sprite_priority(void);
-uint16_t update_quicksand_object(uint16_t health_limit);
-uint16_t update_sinking_floor(uint16_t health_limit);
+void update_quicksand_object(void);
+void update_sinking_floor(void);
 void apply_moving_floor(void);
 void check_zone_contact(void);
 void check_stage_entry_path(void);
@@ -1048,11 +1046,16 @@ void spawn_tumble_effect(void);
 void tumble_effect_update(void);
 uint32_t apply_speed_scale(uint32_t target_speed);
 void set_player_entry_by_scene(void);
-uint32_t try_continue(void);
-uint32_t try_join(void);
+bool try_continue(void);
+bool try_join(void);
 void check_scene_states(void);
 void set_fall_sprite_priority(void);
-void start_climb_at_spawn(uint16_t leftover);
+uint32_t opposite_side(uint32_t side);
+uint8_t side_of_direction(uint32_t direction);
+uint32_t half_of_block_side(const struct floor_block *block);
+void jump_over_edge(void);
+void set_climb_animation(void);
+void start_climb_at_spawn(void);
 void start_climb(void);
 void add_push_to_player_motion(void);
 void apply_floor_push(void);
@@ -1067,22 +1070,22 @@ uint32_t follow_player_path_next_record(void);
 uint32_t follow_player_path_load_record(void);
 uint32_t follow_player_path_aim_at_point(void);
 uint32_t follow_player_path_target_speed(void);
-uint16_t check_player_contacts(uint16_t health_limit);
+void check_player_contacts(void);
 void check_player_contacts_clear_state(void);
 void check_player_contacts_hurt_unless_invulnerable(struct object *toucher);
 void check_player_contacts_hurt(struct object *toucher);
 void check_player_contacts_attack_or_hurt(uint8_t new_substate, struct object *toucher);
-uint16_t check_player_contacts_solid(uint16_t health_limit, struct object *toucher);
+void check_player_contacts_solid(struct object *toucher);
 void check_player_contacts_attack(struct object *toucher);
 
 /* player/scene_states.c: the player's states in scenes and stage events: out of the game, continue, entering and leaving a stage, tumbling, blown away, the intro and opening scenes, stunned, choosing a character, YOU FAILED, held, stuck */
 void player_state_out_of_game(void);
 void player_state_continue(void);
-void player_state_in_zone(uint32_t health_limit);
+void player_state_in_zone(void);
 void player_in_zone_steer(void);
-void player_state_entering_stage(uint32_t health_limit);
-void player_state_stage_exit(uint16_t health_limit);
-void player_state_tumbling(uint32_t health_limit);
+void player_state_entering_stage(void);
+void player_state_stage_exit(void);
+void player_state_tumbling(void);
 void player_tumbling_start(void);
 void player_tumbling_knock_with_toucher_speed(struct object *toucher);
 void player_tumbling_set_launch_speed(struct object *toucher);
@@ -1090,7 +1093,7 @@ void player_tumbling_launch(struct object *toucher);
 void player_tumbling_fly(void);
 void player_state_blown_away(void);
 void blown_away_effect_update(void);
-void player_state_intro_turn(uint16_t health_limit);
+void player_state_intro_turn(void);
 void player_state_opening_scene(void);
 void player_state_opening_scene_spare_return(void);
 /* What the scenes and the carried states of a player share (player/carried_states.c) */
@@ -1101,6 +1104,7 @@ struct character_voice    /* Sonic's, Ray's and Mighty's sound */
 /* the sign put over a player (spawn_listed_sign's kind) */
 enum player_sign
 {
+	SIGN_CATCH = 7,       /* CATCH!!, over a vine's bar */
 	SIGN_ZONE = 11,       /* on a treadmill */
 	SIGN_CAUGHT = 12,     /* caught at the end of the floor 8 sequence */
 	SIGN_STUCK = 13,
@@ -1116,25 +1120,33 @@ void start_animation(const struct frame_animation *animation, int8_t speed, uint
 void use_normal_look(void);
 bool lose_8_health(void);
 void fly_a_frame(int32_t gravity);
+void show_hurt_step(void);
+void flash_while_hurt(void);
+void place_flashing_player(void);
+void step_back_from_high_floor(void);
+void end_hit_reaction(void);
+void set_off_bounce(int32_t speed, int32_t speed_z, uint32_t first);
+void lose_4_health(void);
+void leave_for_continue(void);
 uint32_t squared_trackball_speed(void);
 void shadow_update_spare_return(void);
-void player_state_stage_scene(uint16_t health_limit);
-void player_state_stunned(uint32_t health_limit);
+void player_state_stage_scene(void);
+void player_state_stunned(void);
 void player_state_choosing_character(void);
 void player_state_you_failed(void);
-void player_state_held(uint16_t health_limit);
+void player_state_held(void);
 void player_state_stuck(void);
 void player_stuck_begin(void);
 void player_stuck_wait_release(void);
 void player_stuck_shake(void);
 void player_stuck_jump_out(void);
 void stuck_effect_update(void);
-void player_state_stage_b_sequence(uint32_t health_limit);
+void player_state_stage_b_sequence(void);
 
 /* player/states.c: the player's states in play: standing, walking, running, falling and jumping (player_move, player_animate), teetering on a ledge and going over it, dropping, falling into a pit, climbing a wall, skidding, hopping, dying, launched, hurt, bouncing */
-void player_move(uint32_t health_limit);
-void player_move_check_edge(uint16_t health_limit);
-void player_animate(uint16_t health_limit);
+void player_move(void);
+void player_move_check_edge(void);
+void player_animate(void);
 void player_animate_standing(void);
 void player_animate_walking(void);
 void player_animate_running_fast(void);
@@ -1155,20 +1167,20 @@ void player_over_edge_drop(void);
 void player_over_edge_hang_finish(void);
 void player_state_dropping(void);
 void player_state_falling_into_pit(void);
-void player_state_climbing(uint32_t health_limit);
+void player_state_climbing(void);
 void player_climbing_start(const struct climb_wall *wall);
 void player_climbing_grab_wall(const struct climb_wall *wall);
 void player_climbing_descend_over_edge(const struct climb_wall *wall);
 void player_climbing_begin_climb(const struct climb_wall *wall);
 void player_climbing_move(const struct climb_wall *wall);
-void player_climbing_side_step(uint32_t cos_speed, const struct climb_wall *wall);
+void player_climbing_side_step(const struct climb_wall *wall);
 void player_climbing_check_vertical_step(const struct climb_wall *wall);
 void player_climbing_start_vertical_step(const struct climb_wall *wall);
 void player_climbing_animate_vertical_step(const struct climb_wall *wall);
 void player_climbing_update_position(const struct climb_wall *wall);
 void player_climbing_pull_up(const struct climb_wall *wall);
 void player_state_not_playing(void);
-void player_animate_skidding(uint16_t health_limit);
+void player_animate_skidding(void);
 void player_animate_skidding_slow_down(void);
 void player_state_game_over(void);
 void player_state_short_animation(void);
@@ -1181,7 +1193,7 @@ void player_launch_along_x(void);
 void player_launch(void);
 void player_launched_fly(void);
 void player_launched_land(void);
-void player_state_hurt(uint32_t health_limit);
+void player_state_hurt(void);
 void player_hurt_knockback(void);
 void player_hurt_set_animation(void);
 void player_hurt_fly(void);
@@ -1195,13 +1207,13 @@ void start_character_chooser(void);
 void character_chooser_wait(void);
 void character_chooser_confirm(void);
 void character_chooser_idle(void);
-void draw_character_chooser_labels(void);
+void draw_character_chooser_labels(struct object *last_portrait);
 void character_chooser_turn(void);
 void character_chooser_chosen(void);
 void character_select_countdown_update(void);
 void start_join_character_chooser(void);
 void join_character_chooser_update(void);
-void join_character_chooser_take_character(void);
+void join_character_chooser_take_character(struct object *chooser);
 void count_free_characters(void);
 
 /* scenes/ending.c: stage 0x11, the ending: the runners, the tower and the explosions, the flash to white, the credits (portraits, name plates, scrolling blocks), Eggman flying away and the three running across */
@@ -1226,8 +1238,6 @@ void ending_horizon_blast_9(void);
 void start_ending_blast(void);
 void ending_big_explosion(void);
 void ending_flash_to_white(void);
-void animate_horizon_blast(void);
-void animate_tower_blast(void);
 void draw_ending_blast_frame(const uint16_t *frame);
 void animate_ending_debris(const struct debris_path_step *path);
 void run_tower_spawns(void);
@@ -1251,9 +1261,9 @@ void ending_credits_design_scroll(void);
 void ending_credits_sound_scroll(void);
 void ending_credits_voice_actor_scroll(void);
 void ending_credits_special_thanks_scroll(void);
-void scroll_credits_sprite(void);
+void scroll_credits_sprite(struct object *sprite);
 void wrap_credits_scroll_timer(void);
-void init_credits_sprite(void);
+void init_credits_sprite(struct object *sprite);
 void run_credits_spawns(void);
 void animate_ending_runner(const uint16_t *frame);
 void ending_window_open(void);
@@ -1268,7 +1278,7 @@ void ending_eggman_fly_away(void);
 void ending_sonic_run_across(void);
 void ending_ray_run_across(void);
 void ending_mighty_run_across(void);
-void init_ending_runner_across(void);
+void init_ending_runner_across(struct object *sprite);
 void animate_ending_runner_across(void);
 
 /* scenes/map.c: the map screen between stages (game mode 4): the wipe, the island map, the trail, the markers, Eggman */
@@ -1284,7 +1294,7 @@ void map_eggman_hands_update(void);
 void map_eggman_draw_plain(void);
 void draw_map_eggman(void);
 void start_map_trail(void);
-void next_map_trail_segment(const struct screen_point *trail_point);
+void next_map_trail_segment(struct object *object, const struct screen_point *trail_point);
 void draw_map_trail_dot(void);
 void draw_map_stage_markers(void);
 void blink_current_map_marker(void);
@@ -1313,7 +1323,7 @@ void ranking_row_update(void);
 
 /* scenes/ring_tally.c: the ring tally after a stage (game mode 0x1D): the total and the players' panels */
 void start_ring_tally(void);
-void pick_ring_bonus_players(uint16_t rings[3]);
+void pick_ring_bonus_players(const uint8_t rings[3], bool gets_bonus[3]);
 void ring_tally_percent_update(void);
 void ring_tally_percent_set_digits(uint8_t shown_percent);
 void ring_tally_percent_draw_digits(void);
@@ -1340,11 +1350,11 @@ void title_clouds_1_drift(void);
 void title_clouds_2_drift(void);
 void title_clouds_3_drift(void);
 void init_title_cloud_block(struct object *cloud);
-void drift_title_cloud(void);
-void drift_title_cloud_jumping(void);
+void drift_title_cloud(struct object *cloud);
+void drift_title_cloud_jumping(struct object *cloud);
 void title_sky_wave(void);
 void run_sega_logo(void);
-void set_sega_logo_sprite(void);
+void set_sega_logo_sprite(struct object *logo);
 
 /* stage/camera.c: the stage view, the scroll and the camera: the view set-up and the tile sets around it, the scroll modes and the screen edges the players push, the camera's speeds, shake and path along the sections, the fades between stages, the start section of the demos and the unused scroll skip panel */
 void compute_camera_ground_speed(void);
@@ -1382,6 +1392,12 @@ void start_stage_view(void);
 void run_stage_05_switch(void);
 void update_fade(void);
 void update_stage_00_exit_scene(void);
+void colour_offset_on(uint32_t parts);
+void colour_offset_off(uint32_t parts);
+void set_colour_offsets(int16_t offset);
+void step_colour_offsets(int16_t change);
+void set_second_colour_offsets(int16_t offset);
+void step_second_colour_offsets(int16_t change);
 void clamp_colour_offsets(void);
 void update_camera_with_shake(void);
 void set_ground_layer_scroll_from_camera(void);
@@ -1421,12 +1437,13 @@ void stage_05_booth_message_kind_17(void);
 void stage_05_booth_message_kind_18(void);
 void stage_05_booth_message(uint16_t screen_y, uint16_t kind, uint16_t frames);
 void stage_05_booth_frame(void);
-void stage_00_platform_start(void);
-void stage_00_platform_stand(void);
-void stage_00_platform_break(void);
-void stage_00_geyser_rise(void);
-void stage_00_geyser_column_start(void);
-void stage_00_geyser_column_rise(void);
+void stage_05_platform_start(void);
+void stage_05_platform_stand(void);
+void stage_05_platform_break(void);
+void stage_05_geyser_rise(void);
+void stage_05_geyser_column_start(void);
+void stage_05_geyser_column_rise(void);
+void throw_debris(struct object *piece);
 void rock_debris_fly(void);
 void stage_08_ride_follow(void);
 void stage_08_ride_stop(void);
@@ -1532,17 +1549,21 @@ void set_far_layer_page_5_flags(void);
 void update_far_layer_scroll(void);
 void select_far_layer_pages(void);
 void get_far_layer_block(void);
+void set_plane_pages(uint16_t *pages, uint8_t top_left, uint8_t top_right, uint8_t bottom_left, uint8_t bottom_right);
+void sort_pair(int16_t *low, int16_t *high);
+uint32_t block_of_bytes(const uint8_t *block, int width);
 void load_stage_palette(void);
 
 /* arcade/coins.c: coins and credits: the coin inputs and counters, the credits and start prompts drawn outside a game */
+uint32_t join_button(uint32_t player);
 uint32_t pay_and_join(uint8_t cost);
 void draw_player_start_prompt(void);
 void draw_player_credits(void);
 void apply_settings(void);
 void update_coins(void);
-void pulse_coin_counter(uint32_t counter_bit, struct coin_counter *counter_state, uint16_t service_credits, uint16_t coin_credits);
-uint16_t add_service_credit(uint16_t service_credits, struct credit_block *credit_block, uint8_t max_credits);
-uint16_t add_coin(uint32_t chute, uint32_t bookkeeping_chute, uint16_t coin_credits, struct credit_block *credit_block, uint8_t max_credits);
+void pulse_coin_counter(uint32_t chute, bool credits_added);
+uint16_t add_service_credit(struct credit_block *credit_block);
+uint16_t add_coin(uint32_t counter, uint32_t chute, struct credit_block *credit_block);
 void save_credits(void);
 void draw_attract_credits(void);
 void erase_attract_credits(void);
@@ -1558,7 +1579,6 @@ void take_from_credit_pool(uint8_t credits_to_take);
 /* system/main.c: the main program: power-on and boot, the frame loop, the attract and system modes, the frame wait, the controls and the frame signals */
 void boot(void);
 void game_frame(void);
-void run_frame_check_p2_start(uint32_t credits_needed);
 void run_frame_start_game(void);
 void attract_title(void);
 void attract_ranking(void);
@@ -1657,21 +1677,21 @@ void unpack_picture_pixels(const uint8_t *stream, uint16_t width, uint16_t heigh
 uint8_t read_picture_colour(const uint8_t *stream, struct picture_colour_slot *slots, uint8_t *newest_slot, uint32_t *bit_position);
 void rotate_bitmap_for_monitor_flip(void);
 void unpack_lz_bytes(const uint8_t *packed, uint8_t *dest);
-void clear_bitmap_layer(uint8_t is_8bpp, uint32_t color);
+void clear_bitmap_layer(uint8_t is_8bpp);
 void get_bitmap_address(void);
 void set_bitmap_scroll(uint16_t scroll_y, uint8_t is_8bpp);
 void set_bitmap_window(void);
 void set_bitmap_clip(int16_t left, int16_t top, int16_t right, int16_t bottom);
 void draw_pixel(int16_t x, int16_t y, uint8_t color);
 int32_t read_pixel(int16_t x, int16_t y);
-void draw_line(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint32_t *color, uint32_t *unclipped_y);
+void draw_line(uint32_t end_x, uint32_t end_y, uint32_t start_x, uint32_t start_y, uint8_t color);
 video_pixel fill_span_8bpp(video_pixel at, uint32_t length, uint8_t color);
 void draw_vertical_line_8bpp(video_pixel at, uint8_t color, uint16_t length, int32_t row_step);
-uint32_t fill_span_4bpp(int16_t end_x, int16_t start_x, uint16_t start_y, uint32_t color);
+void fill_span_4bpp(int16_t end_x, int16_t start_x, uint16_t start_y, uint8_t color);
 void draw_dotted_line_8bpp(int16_t from_x, int16_t from_y, int16_t to_x, int16_t to_y, uint8_t color);
 void draw_rect_outline(uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint32_t color);
-uint16_t fill_rect(uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint16_t color);
-uint16_t fill_rect_unclipped(uint16_t left, uint16_t right, uint16_t bottom, uint16_t top, uint16_t color);
+void fill_rect(uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint8_t color);
+void fill_rect_unclipped(uint16_t left, uint16_t right, uint16_t bottom, uint16_t top, uint8_t color);
 
 /* video/shapes.c: shapes on the bitmap layer, mostly unused: triangles, quadrilaterals, circles, flood fill, saved rectangles, and the clipping the lines and rectangles use */
 void fill_triangle(const struct quad_vertex corners[3], uint8_t color);
@@ -1683,15 +1703,15 @@ void fill_span_at_point(int16_t point_x, int16_t point_y, uint8_t fill_color, ui
 void save_bitmap_rect(int16_t left, int16_t top, int16_t right, int16_t bottom, struct saved_bitmap_rect *buffer);
 void draw_saved_bitmap_rect(struct saved_bitmap_rect *buffer);
 uint32_t get_point_outcode(int16_t x, int16_t y);
-void clip_line_to_window(uint32_t outcode, uint32_t end_outcode, uint32_t *start_x, uint32_t *start_y, uint32_t *end_x, uint32_t *end_y, uint32_t *unclipped_y);
+void clip_line_to_window(uint32_t outcode, uint32_t end_outcode, uint32_t *start_x, uint32_t *start_y, uint32_t *end_x, uint32_t *end_y);
 uint32_t clip_rect_to_window(uint32_t *rect_left, uint32_t *rect_top, uint32_t *rect_right, uint32_t *rect_bottom);
 
 /* video/text.c: text: the text layer's font, printing and erasing text, lines, fractions and digits, and the strings drawn with sprites */
 void queue_string_record(const struct string_record *record);
 void queue_string_at(int16_t x, int16_t y, uint16_t palette, uint16_t scale, const uint8_t *text);
 void draw_queued_strings(video_sprite_place sprite_entry);
-uint32_t load_text_font(void);
-uint32_t expand_font(const uint8_t *rows, uint32_t dest);
+void load_text_font(void);
+void expand_font(const uint8_t *rows, uint32_t dest);
 void expand_font_2bpp(uint8_t color, uint16_t count, const uint16_t *source, uint32_t dest);
 void expand_font_2bpp_transparent(uint8_t color, uint16_t count, const uint16_t *source, uint32_t dest);
 void draw_fraction(uint16_t attribute, uint32_t numerator, uint32_t denominator, video_text_place *place);
@@ -1706,15 +1726,15 @@ void erase_text_lines(const uint8_t **text, video_text_place *place);
 void print_formatted_text(const uint8_t *text);
 void erase_formatted_text(uint16_t wide_cell, const uint8_t *text);
 void draw_hex_2(uint8_t value, uint16_t attribute, video_text_place place);
-uint16_t draw_hex_4(uint16_t value, uint16_t attribute, video_text_place place);
+void draw_hex_4(uint16_t value, uint16_t attribute, video_text_place place);
 void draw_hex_6(uint32_t value, uint16_t attribute, video_text_place place);
 void draw_hex_8(uint32_t value, video_text_place place);
-uint16_t draw_hex_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place);
-uint16_t draw_credit_digits(uint8_t value, uint16_t attribute, video_text_place place);
+void draw_hex_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place);
+void draw_credit_digits(uint8_t value, uint16_t attribute, video_text_place place);
 void draw_bcd_4(uint16_t value, uint16_t attribute, video_text_place place);
 void draw_bcd_6(uint32_t value, uint16_t attribute, video_text_place place);
 void draw_bcd_8(uint32_t value, uint16_t attribute, video_text_place place);
-uint16_t draw_bcd_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place);
+void draw_bcd_digits(uint32_t value, uint32_t digit_count, uint16_t attribute, video_text_place place);
 
 /* video/video.c: the picture's settings and screen mode, block copies and fills, the palette and its copies between frames, the scripts that build the background maps */
 void init_video_settings(void);
@@ -1741,9 +1761,9 @@ void layer_script_repeat(video_cell_place dest, const uint8_t **script);
 void erase_layer_script(const uint8_t *script, video_cell_place dest);
 void load_default_palettes(void);
 void load_palette_list(const struct palette_load_list *list);
-video_colour_place copy_palettes_with_pen_0(uint16_t pen_0_color, uint32_t count, const uint16_t *source, video_colour_place dest);
-video_colour_place copy_palette_block(uint32_t count, const uint16_t *source, video_colour_place dest);
-video_colour_place repeat_palette_block(uint32_t count, const uint16_t *repeat_counts, video_colour_place dest, const uint16_t *palettes);
+void copy_palettes_with_pen_0(uint16_t pen_0_color, uint32_t count, const uint16_t *source, video_colour_place dest);
+void copy_palette_block(uint32_t count, const uint16_t *source, video_colour_place dest);
+void repeat_palette_block(uint32_t count, const uint16_t *repeat_counts, video_colour_place dest, const uint16_t *palettes);
 void queue_vblank_copy(const struct palette_row *source, video_colour_place dest);
 
 /* (labels of the data the C reaches by a pointer: the loader gives them as it gives the tables) */
@@ -1899,10 +1919,10 @@ extern const struct frame_animation *falling_grate_animation;
 extern const struct frame_animation *lava_column_animation;
 extern const struct sprite_palette_cycle *lava_rock_glow_palettes;
 extern const struct sprite_part_list *ice_platform_falling_piece_parts;
-extern const struct rock_debris_piece *stage_00_rock_pieces;
-extern const struct frame_animation *stage_00_platform_break_animation;
-extern const struct frame_animation *stage_00_geyser_animation;
-extern const struct geyser_rise_step *stage_00_geyser_speeds;
+extern const struct rock_debris_piece *stage_05_rock_pieces;
+extern const struct frame_animation *stage_05_platform_break_animation;
+extern const struct frame_animation *stage_05_geyser_animation;
+extern const struct geyser_rise_step *stage_05_geyser_speeds;
 extern const struct falling_rock *falling_rocks;
 extern const struct messages_mode_entry *messages_mode_list;
 extern const struct stage_06_lightning_strike *stage_06_lightning_strikes;
@@ -2074,7 +2094,6 @@ extern const uint8_t *backup_clear_done_text;
 extern const uint8_t *backup_clear_completed_text;
 extern const uint8_t *memory_test_text;
 extern const uint8_t *memory_test_done_text;
-extern const uint8_t *memory_test_error_text;
 extern const uint8_t *memory_test_dashes_text;
 extern const uint8_t *eeprom_caution_text;
 extern const struct attract_demo *attract_demo_1_recording;
@@ -2140,8 +2159,32 @@ static inline void copy_object(struct object *copy, const struct object *object)
 	*copy = *object;
 }
 
-/* The object a member leads to, to read it. Where there is none the original reads its first object, which nothing ever
-   takes: all zeros */
+/* a whole number of pixels as a 16.16 place */
+static inline int32_t whole_pixels(int16_t pixels)
+{
+	return pixels * FIXED(1);
+}
+
+/* the end of a span of the map that starts at 'start', kept in 16 bits as a place is */
+static inline int16_t span_end(int16_t start, uint16_t length)
+{
+	return start + length;
+}
+
+/* and the start of one that ends at 'end' */
+static inline int16_t span_start(int16_t end, uint16_t length)
+{
+	return end - length;
+}
+
+/* whether what is this far on from a span's start is in it; a place before the start wraps to a large number */
+static inline bool in_span(uint16_t from_start, uint16_t length)
+{
+	return from_start < length;
+}
+
+/* The object a member leads to, to read it. Where there is none, the first object, which nothing ever takes: all
+   zeros */
 static inline struct object *object_or_first(struct object *object)
 {
 	return object != NULL ? object : &game->objects[0];
@@ -2151,7 +2194,6 @@ static inline struct object *object_or_first(struct object *object)
 static inline void take_current_player(void)
 {
 	current_player = &game->players[current_object->player];
-	reflection_owner = NULL;
 }
 
 /* an object's part list, to write its parts */
@@ -2175,7 +2217,7 @@ static inline struct sprite_part_list *hold_part_list(struct object *holder, con
 }
 
 /* a machine's fireball lane timers, lane 0 to 2 (the first of them is sound_timer's byte) */
-static inline uint8_t *object_fireball_lane_timer(struct object *object, uint32_t lane)
+static inline int8_t *object_fireball_lane_timer(struct object *object, uint32_t lane)
 {
 	if (lane == 0u)
 		return &object->fireball_lane_timer_0;
@@ -2185,15 +2227,13 @@ static inline uint8_t *object_fireball_lane_timer(struct object *object, uint32_
 /* the program's record of the sprite frame 'tile' past the stage's frames */
 static inline const struct sprite_frame_record *sprite_frame_record_by_tile(uint16_t tile)
 {
-	if (tile % 8u != 0u)
-		return sprite_frame_record_across(tile);
 	return &sprite_frame_records[tile / 8u];
 }
 
-/* a floor block of the stage's: what floor_block and previous_floor_block hold; -1 is no floor */
+/* a floor block of the stage's: what floor_block and previous_floor_block hold; -1 is no floor (no_floor_block) */
 static inline const struct floor_block *floor_block_numbered(int32_t number)
 {
-	return number < 0 ? floor_block_before_first(game->floor_blocks) : &game->floor_blocks->blocks[number];
+	return number < 0 ? no_floor_block : &game->floor_blocks->blocks[number];
 }
 
 /* the wall of the floor an object climbs */
@@ -2223,7 +2263,7 @@ extern const struct stage_object_record *stage_object_records;
 extern const struct sprite_part_list *lava_rock_parts;
 extern const struct sprite_part_list *lava_column_parts;
 extern const struct message_box_kind *message_box_kinds;
-extern const struct event_1a_scroll_step *event_1a_scroll_script;
+extern const struct stage_08_scroll_step *stage_08_scroll_script;
 extern const struct map_icon_position *map_stage_positions;
 extern const uint8_t *title_sonic_loop_frames;
 extern const uint16_t *sprite_list_header;
@@ -2248,6 +2288,17 @@ static inline uint16_t next_number(const uint8_t **bytes)
 
 	*bytes += sizeof number;
 	return number;
+}
+
+/* The next byte and the next number of a script or a formatted text, as signed counts of cells. */
+static inline int8_t next_signed_byte(const uint8_t **bytes)
+{
+	return next_byte(bytes);
+}
+
+static inline int16_t next_signed_number(const uint8_t **bytes)
+{
+	return next_number(bytes);
 }
 
 /* whether a list of texts is at its end: a position of 0 */

@@ -26,7 +26,7 @@ TOKEN = re.compile(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[
 BOARD = re.compile(r"\b0x(?:2[0-2][0-9A-F]{4}|3[0-9A-F]{5}|[456]0[0-9A-F]{4}|C0[0-9A-F]{4}|D8[0-9A-F]{4}|F00[0-9A-F]{3})\b|\bR\d{1,2}\b|\bV60\b|\bZ80\b|\binterrupts?\b|"
                    r"\bregisters?\b|\bI/?O ports?\b|\bYM3438\b|\bRF5C68\b|\bpriority chip\b")
 # outside these, a comment says what the game does
-BOARD_FILES = re.compile(r"(^|/)(sound/|arcade/coins\.c|arcade/board_memory_tests\.c|arcade/|runtime/)")
+BOARD_FILES = re.compile(r"(^|/)(sound/|arcade/|runtime/)")
 
 
 def sources(root):

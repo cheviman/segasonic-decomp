@@ -290,8 +290,7 @@
 16700 set objects[127].health = 0x18
 17180 set objects[127].health = 0x18
 17540 set objects[127].health = 0x18
-17611 set objects[83].flags_low_byte = 0x80
-+0    set objects[83].flags = 0x80000080
+17611 set objects[83].flags = 0x80000080
 17660 set objects[127].health = 0x18
 18260 set objects[127].health = 0x18
 18740 set objects[127].health = 0x18
